@@ -1,10 +1,10 @@
 ---
 cover:
-  alt: 'LLM Function Calling and Tool Use: Provider Mapping and Safe Execution'
+  alt: 'Diagram: the model proposes a tool call with a name, JSON arguments and a call ID, then the application applies three separate checks — shape, authority, and intent with an idempotency key — before executing the call or returning a bounded error.'
   image: /images/llm-function-calling-tool-use-guide-2026.png
   relative: false
 date: 2026-04-27 14:36:31+00:00
-description: Map OpenAI, Claude, and Gemini tool-call protocols, validate arguments and authorization, and reproduce an offline application-boundary check.
+description: Validate tool-call arguments, authority, and intent separately, then bound retries with idempotency keys. Runnable 12-case offline check included.
 draft: false
 schema: schema-llm-function-calling-tool-use-guide-2026
 tags:
@@ -15,13 +15,13 @@ tags:
 - Google Gemini
 - AI agents
 - production
-title: 'LLM Function Calling and Tool Use: Provider Mapping and Safe Execution'
-lastmod: '2026-10-20T07:02:10.628622+00:00'
+title: 'LLM Function Calling and Tool Use: Validate Arguments, Retry Safely (2026)'
+lastmod: '2026-11-30T15:54:00+00:00'
 ---
 
 Function calling gives your application a structured proposal to run a tool. For a custom client-side function, your code decides whether to execute it and returns the result. The important production boundary is that decision, not whether the generated arguments look like valid JSON.
 
-This guide maps the protocols and supplies a small application-boundary example. Provider-hosted tools have different execution responsibilities; do not treat every tool as a local Python callback.
+This guide maps the protocols, validates arguments and authority as separate steps, and supplies a runnable example with a bounded retry policy. Provider-hosted tools have different execution responsibilities; do not treat every tool as a local Python callback.
 
 ## Keep each provider's call and result pair intact
 
@@ -31,7 +31,7 @@ This guide maps the protocols and supplies a small application-boundary example.
 | Claude Messages client tool | `tool_use` block with ID, name, and input | `tool_result` referencing `tool_use_id` |
 | Gemini Interactions function | `function_call` step | `function_result` referencing `call_id` |
 
-Sources: [OpenAI function calling](https://developers.openai.com/api/docs/guides/function-calling.md), [Claude tool-call handling](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls), and [Gemini function calling](https://ai.google.dev/gemini-api/docs/function-calling). The Gemini row refers to the Interactions examples in the current documentation; do not paste those envelopes into a different API surface.
+Sources: [OpenAI function calling](https://developers.openai.com/api/docs/guides/function-calling), [Claude tool-call handling](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls), and [Gemini function calling](https://ai.google.dev/gemini-api/docs/function-calling). The Gemini row refers to the Interactions examples in the current documentation; do not paste those envelopes into a different API surface.
 
 Claude's client-tool results belong immediately after the corresponding tool-use turn, with result blocks before any additional text in that user message. Preserve all required identifiers and typed items when adapting a conversation between providers.
 
@@ -82,8 +82,10 @@ Measure the complete workflow with the same task and success criteria. A publish
 
 ## Revision note
 
+**Updated November 30, 2026.** Retitled and redescribed so the page states the reader's task — validate arguments, retry safely — instead of describing the authoring activity. The cover diagram, the opening promise sentence and the primary-source links were revised at the same time. Body evidence, fixture links and the original publication date are unchanged.
+
 **Updated October 20, 2026.** Removed unsupported universal speed and token-overhead claims. Replaced mixed provider assumptions with a named-API mapping, explicit authorization boundaries, failure handling, and an executed offline fixture.
 
 ## Primary sources
 
-Checked October 20, 2026: [responses functions](https://developers.openai.com/api/docs/guides/function-calling.md); [claude tools](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls); [gemini functions](https://ai.google.dev/gemini-api/docs/function-calling).
+Checked November 30, 2026: [responses functions](https://developers.openai.com/api/docs/guides/function-calling); [claude tools](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls); [gemini functions](https://ai.google.dev/gemini-api/docs/function-calling).
