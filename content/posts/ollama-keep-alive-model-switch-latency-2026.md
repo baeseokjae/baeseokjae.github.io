@@ -1,21 +1,30 @@
 ---
-title: "Agent Loops That Alternate Local Models: Measuring Ollama keep_alive and Cold-Start Stalls (2026)"
-date: 2026-11-08T00:00:00+00:00
-description: "Twelve recorded responses on a two-core CPU-only Ollama host: keep_alive=0 reloaded on every switch, keep_alive=5m still evicted when OLLAMA_MAX_LOADED_MODELS=1, and keep_alive=-1 kept both models resident. Includes the load_duration/total_duration diagnostic and the recorded /api/ps residency states."
+title: Ollama Model Switching Is Slow? Check keep_alive and Reloads
+date: 2026-11-08 00:00:00+00:00
+description: 'Twelve recorded responses on a two-core CPU-only Ollama host: keep_alive=0 reloaded on every switch, keep_alive=5m still evicted when OLLAMA_MAX_LOADED_MODELS=1, and keep_alive=-1 kept both models resident. Includes the load_duration/total_duration diagnostic and the recorded /api/ps residency states.'
 draft: false
-schema: "schema-ollama-keep-alive-model-switch-latency-2026"
+schema: schema-ollama-keep-alive-model-switch-latency-2026
 tags:
-  - ollama keep_alive
-  - ollama model switching latency
-  - ollama load_duration
-  - ollama max loaded models
-  - local llm cold start
-  - ollama api ps
-  - multi model local inference
-  - cpu-only llm inference
-  - agent model routing
-  - ollama eviction
-  - local llm troubleshooting
+- ollama keep_alive
+- ollama model switching latency
+- ollama load_duration
+- ollama max loaded models
+- local llm cold start
+- ollama api ps
+- multi model local inference
+- cpu-only llm inference
+- agent model routing
+- ollama eviction
+- local llm troubleshooting
+cover:
+  image: /images/ollama-keep-alive-model-switch-latency-2026-presentation.png
+  alt: 'Conceptual checklist for model-switch latency: Requested model, then Residency / reload, then Generation. Separate load duration from generation duration.'
+  caption: Separate load duration from generation duration. Conceptual illustration; see article for evidence and limits.
+  relative: false
+  hidden: false
+images:
+- /images/ollama-keep-alive-model-switch-latency-2026-presentation.png
+lastmod: '2026-11-19T12:14:34+00:00'
 ---
 
 Your agent finishes a coding turn, then calls a vision model to read a screenshot, then goes back to the coder. Each hand-off costs a pause the client reports as model latency: eight seconds, fifty seconds, eight seconds. The obvious diagnosis is that the model is slow, the quantization is wrong, or the machine needs more RAM. On the host measured here, none of those explained it. The model was being loaded from disk, again, on every switch, and the HTTP response said so in its own timing fields.
