@@ -1,20 +1,29 @@
 ---
-title: "Ollama Structured Output vs a JSON Tool: measured tool-call loss and invented values on a local model (2026)"
-date: 2026-11-10T09:00:00+00:00
+title: 'Ollama JSON Mode vs Tool Calls: What Our Local Test Found'
+date: 2026-11-10 09:00:00+00:00
 tags:
-  - ollama format json tool calls
-  - ollama tools and format together
-  - response_format overrides tools
-  - ollama structured output vs tool calling
-  - ollama no tool_calls done_reason stop
-  - local llm json mode
-  - qwen2.5 tool calling
-  - ollama 0.20.3
-  - agent harness schema validation
-  - silent tool call suppression
-description: "18 requests on Ollama 0.20.3: 3 of 3 tool calls without a constraint, 0 of 12 with one — HTTP 200, done_reason stop, schema-valid invented values in content."
+- ollama format json tool calls
+- ollama tools and format together
+- response_format overrides tools
+- ollama structured output vs tool calling
+- ollama no tool_calls done_reason stop
+- local llm json mode
+- qwen2.5 tool calling
+- ollama 0.20.3
+- agent harness schema validation
+- silent tool call suppression
+description: '18 requests on Ollama 0.20.3: 3 of 3 tool calls without a constraint, 0 of 12 with one — HTTP 200, done_reason stop, schema-valid invented values in content.'
 draft: false
-schema: "schema-ollama-structured-output-format-vs-json-tool-2026"
+schema: schema-ollama-structured-output-format-vs-json-tool-2026
+cover:
+  image: /images/ollama-structured-output-format-vs-json-tool-2026-presentation.png
+  alt: 'Conceptual checklist for json output and tools: Output constraint, then Tool-call presence, then Value provenance. Valid JSON alone does not establish a real tool result.'
+  caption: Valid JSON alone does not establish a real tool result. Conceptual illustration; see article for evidence and limits.
+  relative: false
+  hidden: false
+images:
+- /images/ollama-structured-output-format-vs-json-tool-2026-presentation.png
+lastmod: '2026-11-19T12:14:34+00:00'
 ---
 
 There are two documented ways to get machine-readable output from a local Ollama model, and they look interchangeable. You can constrain the reply with `format` — or `response_format` on the OpenAI-compatible endpoint — so the decoder emits JSON that matches a schema. Or you can register a tool and let the model call it, with the tool's result being the JSON you wanted.
