@@ -1,10 +1,16 @@
 ---
-title: "What You Actually Pulled: Reading Quantisation, Parameter Count and Context Out of an Ollama GGUF File"
+title: "Inspect an Ollama GGUF Before Trusting the Model Tag"
 description: "A 31B tag pulls 18.99 GiB of layers — an 18,670,033,120-byte model blob against 61.4 GB for the same weights in bf16 — and nothing ollama prints says which quantisation is inside. An 8–32 MiB ranged read of the GGUF header returns the tensor table, so bits per weight, parameter count and the declared context field become numbers you can check before the download finishes."
 date: 2026-11-06 00:00:00+00:00
-lastmod: 2026-11-06 14:51:00+00:00
+lastmod: 2026-11-30 15:45:00+00:00
 draft: false
 schema: schema-ollama-gguf-artifact-forensics-2026
+cover:
+  image: /images/ollama-gguf-artifact-forensics-2026-presentation.png
+  alt: 'Three-step diagram of reading a model artifact from its bytes. Step 1: the tag resolves to a registry manifest listing layer byte sizes, with gemma4:31b as projector 1,200,726,368 plus model 18,670,033,120 plus draft 514,687,072 bytes and a 64-byte params layer that sets no num_ctx. Step 2: a 32 MiB ranged read of the GGUF header returns 60 blocks, a 262,144-token context and 833 tensor records, with weights starting at byte 15,834,176. Step 3: the tensor table gives 81.96% Q4_K, 18.01% Q6_K and 0.03% F32 of weight bytes, 30,697,345,596 elements and 4.7712 bits per weight. A panel compares the 18,323,733,440-byte Hugging Face Q4_K_M file with the 18,670,033,120-byte gemma4:31b model layer at 4.8614 bits per weight.'
+  caption: 'Conceptual diagram of the three header-level checks. The worked example is unsloth/gemma-4-31B-it-Q4_K_M.gguf; the tag rows are gemma4:31b, both read on 2026-11-06. No weights were downloaded and no speed or quality claim is made.'
+  relative: false
+  hidden: false
 tags:
   - Ollama
   - GGUF
