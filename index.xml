@@ -945,6 +945,91 @@ python3 measure.py ./bench-run --deadline-seconds 900
 <li>Log <code>done_reason</code>, <code>content</code> length and <code>tool_calls</code> count on every routing call, and treat an empty tool-call list as a failure with a named cause rather than as silence.</li>
 <li>Budget routing in seconds, not tokens, if the model runs on your own CPU: five 8-tool calls at the median observed here already cost more than two and a half minutes of a turn.</li>
 </ol>
+]]></content:encoded></item><item><title>Monolingual Embedders Return the Wrong Fact for Korean and Japanese Agent Memory</title><link>https://baeseokjae.github.io/posts/agent-memory-multilingual-recall-collapse-2026/</link><pubDate>Sun, 22 Nov 2026 18:40:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-memory-multilingual-recall-collapse-2026/</guid><description>A 20-fact, three-language fixture run through four Ollama embedders: English retrieval was 20 of 20 for every model, Korean same-language retrieval fell as low as 3 of 20 with three monolingual encoders, and a multilingual encoder held 20 of 20. Includes the geometry check that shows whether a similarity gate can work at all.</description><content:encoded><![CDATA[<p>An agent memory store can answer fluently from the wrong row, at a similarity of 0.99, with no exception anywhere in the stack. This article measures one cause of that: the embedding model cannot represent the script it is storing, and it does not tell you so.</p>
+<p>I put 20 short operational facts into an agent memory store in three language versions — English, Korean and Japanese — then asked 20 labelled questions per language. Each question targets exactly one fact. One encoder wrote the facts and the same encoder read the questions, so nothing is mismatched and nothing is migrated.</p>
+<p>With three English-centric embedding models, every English question found its fact, and most Korean questions did not. With <code>bge-m3</code>, a multilingual model, all three languages found their facts. The fixture, the script and the aggregate per-cell summary are published with this article.</p>
+<h2 id="what-the-run-measured">What the run measured</h2>
+<p>The setup is deliberately small and fully reproducible: 20 facts per language namespace, 20 queries per namespace, exact cosine over the full vectors, no approximate index, no re-ranking, no threshold. The encoders were <a href="https://ollama.com/library/snowflake-arctic-embed">snowflake-arctic-embed:33m</a>, <a href="https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/raw/main/README.md">all-minilm</a>, <a href="https://huggingface.co/nomic-ai/nomic-embed-text-v1.5/raw/main/README.md">nomic-embed-text</a> and <a href="https://ollama.com/library/bge-m3">bge-m3</a> as served by the local Ollama library, all run on Ollama 0.20.3 on one 2-vCPU, 11 GiB host on 2026-11-22. Top-1 and top-3 hits, the top-1 margin, within-namespace pairwise similarity and the count of wrong-answer queries scoring at or above 0.95 cosine were recorded per cell.</p>
+<p>Same-language results, top-1 out of 20:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Encoder</th>
+					<th>Dimensions</th>
+					<th>English facts, English query</th>
+					<th>Korean facts, Korean query</th>
+					<th>Japanese facts, Japanese query</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>all-minilm</td>
+					<td>384</td>
+					<td>20/20</td>
+					<td>4/20</td>
+					<td>10/20</td>
+			</tr>
+			<tr>
+					<td>snowflake-arctic-embed:33m</td>
+					<td>384</td>
+					<td>20/20</td>
+					<td>3/20</td>
+					<td>7/20</td>
+			</tr>
+			<tr>
+					<td>nomic-embed-text</td>
+					<td>768</td>
+					<td>20/20</td>
+					<td>3/20</td>
+					<td>11/20</td>
+			</tr>
+			<tr>
+					<td>bge-m3</td>
+					<td>1024</td>
+					<td>20/20</td>
+					<td>20/20</td>
+					<td>20/20</td>
+			</tr>
+	</tbody>
+</table>
+<p>The English column is the control that says the harness is not broken. The three monolingual encoders are English-first in their published material, though not identically: all-MiniLM-L6-v2 maps sentences into a 384-dimensional space for semantic search and declares <code>language: en</code>; nomic-embed-text-v1.5 also declares <code>language: en</code>; and snowflake-arctic-embed:33m belongs to a <a href="https://huggingface.co/Snowflake/snowflake-arctic-embed-xs/raw/main/README.md">suite whose published MTEB results are English benchmarks</a>, while its Ollama page names no language at all. All three scored 20 of 20 inside English and between 3 and 11 of 20 outside it. bge-m3, <a href="https://huggingface.co/BAAI/bge-m3/raw/main/README.md">whose card documents more than 100 working languages</a> and a 1024-dimensional space, scored 20 of 20 in every namespace. The same fixture, the same cosine function and the same host produced both outcomes.</p>
+<p>The margins tell the same story. Mean top-1 margin for English queries was 0.114 with arctic-embed, 0.379 with all-minilm and 0.218 with nomic-embed-text; for Korean same-language queries it fell to 0.006, 0.054 and 0.021 respectively. bge-m3 held margins of 0.252, 0.232 and 0.231 across English, Korean and Japanese. A margin near 0.006 is not a ranking. It is a coin toss whose winner gets written into the agent&rsquo;s context as a fact.</p>
+<p>Cross-language cells are worse for the monolingual encoders in both directions, which matters for operators who do not translate their prompts. English facts queried with Korean questions scored 4/20 for arctic-embed, 5/20 for all-minilm and 5/20 for nomic-embed-text; Korean facts queried with English questions scored 9/20, 8/20 and 9/20. bge-m3 scored 20/20 in eight of the nine store-query combinations and 19/20 in the ninth, where Korean facts were queried in Japanese.</p>
+<h2 id="two-different-failure-shapes-one-shared-symptom">Two different failure shapes, one shared symptom</h2>
+<p>The wrong answers were not empty results, which is why this failure hides. With arctic-embed, 14 of the 20 Korean queries returned a wrong fact scoring at or above 0.95 cosine, and 11 of the Japanese queries did the same. In the Korean namespace its vectors had a mean pairwise cosine of 0.888, with a maximum of 1.000 and four pairs at or above 0.999 — a cloud where unrelated facts sit almost on top of each other, so every neighbour is plausible.</p>
+<p>all-minilm failed differently: its Korean namespace mean pairwise cosine was only 0.413, and it still retrieved the gold fact 4 times out of 20. Its vectors are spread out, but the text was mapped to places that have nothing to do with meaning. That distinction matters for diagnosis, because a degenerate cloud and a dispersed-but-wrong space produce the same user-visible symptom and require different evidence.</p>
+<p>bge-m3&rsquo;s namespaces sat at mean pairwise cosine 0.455 (English), 0.437 (Korean) and 0.436 (Japanese), with no pair at or above 0.95. Its geometry looks like a working index: similar facts adjacent, unrelated facts apart.</p>
+<h2 id="why-tuning-the-threshold-cannot-fix-this">Why tuning the threshold cannot fix this</h2>
+<p>If the store returned nothing, raising or lowering a similarity gate would be a plausible first move. Here the gate is not the problem: the wrong fact arrives with a higher score than the right one. With arctic-embed the top-1 score averaged over the failing Korean queries was above 0.95 while the correct fact scored lower in the same list. No single threshold separates right from wrong when the ordering itself is wrong — this is the same conclusion as <a href="https://baeseokjae.github.io/posts/agent-memory-similarity-threshold-drops-constraints-2026/">a similarity gate dropping a needed constraint</a>, reached from the opposite direction: there a correct fact scored too low, here a wrong fact scores too high.</p>
+<p>The other usual suspects do not match either. This is not <a href="https://baeseokjae.github.io/posts/agent-memory-embedding-swap-recall-2026/">a swapped encoder writing and reading different spaces</a>, because one model did both sides here and its dimensions never changed. It is not <a href="https://baeseokjae.github.io/posts/local-embedding-context-ceiling-2026/">long input clipped before embedding</a>, because every fact in this fixture is a single sentence, and the Korean and Japanese facts average 56 and 52 characters against 102 in English — the non-English facts are short and still collapse. It is not <a href="https://baeseokjae.github.io/posts/agent-memory-chunk-granularity-recall-2026/">chunk granularity</a>, because the chunk is one fact. What is left is the text itself: the encoder was trained on a corpus that did not prepare it for these scripts.</p>
+<p>One explanation that is worth testing before believing it: byte-fallback tokenisation, where a non-Latin script is shredded into per-byte tokens and the vector stops carrying meaning. The run checked it by recording <code>prompt_eval_count</code> per fact. For six sample Korean facts averaging 58 characters, arctic-embed and all-minilm used 18.2 tokens on average (3.19 characters per token), and six English facts averaging 107 characters used 25.8 tokens (4.13 characters per token). nomic-embed-text returned the same two counts, and bge-m3 used 32.2 tokens for Korean against 29.5 for English. Korean text therefore consumed fewer tokens than the English text it replaced — a compact, plausible tokenisation, not an explosion of byte tokens. Tokenisation is not the explanation here, so the cause has to sit in what the weights do with those tokens: the script is tokenised cleanly and then mapped to the wrong place.</p>
+<h2 id="what-to-do-with-rows-already-written">What to do with rows already written</h2>
+<p>There are three fixes, and the measurements separate them.</p>
+<p>Re-embed with a multilingual encoder. This is the only option that changed the outcome here: bge-m3 took the Korean namespace from 3/20 to 20/20 on the identical fixture. It costs a full pass over the store and a new schema width if the dimensions change — bge-m3 outputs 1024 values, against 384 for both all-minilm and arctic-embed:33m — so plan the column width and the re-embed as one migration, not two. The <a href="https://baeseokjae.github.io/posts/agent-memory-architecture-guide-2026/">architecture guide</a> covers where the encoder sits in that pipeline.</p>
+<p>Canonicalise at write time. Store an English canonical sentence next to, or instead of, the source-language text. This works only if the encoder can cross the language gap: with an English-only encoder, storing English facts and querying them in Korean scored 5/20 with all-minilm, 4/20 with arctic-embed and 5/20 with nomic-embed-text. Canonicalisation is not a fix on its own; it is a fix in combination with an encoder that reads both sides.</p>
+<p>Keep a namespace per language with a per-language encoder. This is viable when each language has a competent model and the agent never queries across languages. It multiplies the number of indexes and the number of places a wrong encoder can hide, so it is the choice for a store with one dominant non-English locale, not a general answer.</p>
+<p>For comparison, <a href="https://huggingface.co/intfloat/multilingual-e5-small/raw/main/README.md">multilingual-e5-small</a> declares itself multilingual in its model card metadata rather than naming a single language. I did not run it here; the card is evidence that a legitimate multilingual option exists, not evidence that it matches bge-m3 on this fixture.</p>
+<h2 id="the-audit-to-run-before-you-trust-the-store">The audit to run before you trust the store</h2>
+<p>The measurement that separates &ldquo;this encoder cannot represent my text&rdquo; from &ldquo;my gate or my k is wrong&rdquo; needs no annotation effort. Take a sample of rows per namespace, compute the mean and maximum pairwise cosine, count the pairs at or above 0.999, then run a handful of questions whose answers you already know and look at the top-1 margin.</p>
+<p>The published script does both. Audit mode takes a JSON file of vectors and prints, per namespace, the pairwise statistics and the duplicate-vector count:</p>
+<pre tabindex="0"><code>python3 run_embedding_collapse.py --audit myvectors.json
+</code></pre><p>Experiment mode rebuilds the whole matrix from <code>fixture.json</code>:</p>
+<pre tabindex="0"><code>python3 run_embedding_collapse.py
+</code></pre><p>Reading the output:</p>
+<ul>
+<li>Mean pairwise cosine above roughly 0.85 with pairs at or above 0.999 means near-duplicate vectors. Any similarity gate is separating nothing, and re-embedding is the fix. arctic-embed&rsquo;s Korean namespace scored 0.888 here.</li>
+<li>Dispersed vectors and a low top-1 rate on known-answer questions means the space is not encoding your text&rsquo;s meaning even though it looks healthy. all-minilm&rsquo;s Korean namespace scored 0.413 and still failed 16 of 20 questions.</li>
+<li>English fine, non-English failing, same encoder on both sides: the model is the variable, not the index.</li>
+</ul>
+<p>Files and links, for readers who want to rerun it:</p>
+<ul>
+<li>Fixture and facts: <a href="https://github.com/baeseokjae/baeseokjae.github.io/raw/main/research/evidence/agent-memory-multilingual-recall-collapse-2026/fixture.json">fixture.json</a></li>
+<li>Runner and audit: <a href="https://github.com/baeseokjae/baeseokjae.github.io/raw/main/research/evidence/agent-memory-multilingual-recall-collapse-2026/run_embedding_collapse.py">run_embedding_collapse.py</a></li>
+<li>Per-cell results and summary: <a href="https://github.com/baeseokjae/baeseokjae.github.io/raw/main/research/evidence/agent-memory-multilingual-recall-collapse-2026/results/summary.json">results/summary.json</a></li>
+</ul>
+<p>Those three files are the published evidence: the fixture, the script and the aggregate summary. The per-query row files and the raw vector files are not published; they remain in the private author run record that the cover footer names. Every aggregate figure in summary.json can be recomputed by running the published script against fixture.json on your host. The three published files are original work created for this article under the repository&rsquo;s existing licence; they contain no third-party data and no credentials.</p>
+<h2 id="limitations">Limitations</h2>
+<p>This is a mechanism demonstration on one fixture, not a model benchmark or an effect size. Twenty facts and twenty queries per language is enough to show a 20/20 against a 3/20 gap and not enough to estimate a per-language accuracy rate; the fixture is small and the facts are short single sentences, so a real store with longer, noisier rows will differ. All values come from one 2-vCPU host with exact cosine and no approximate index, and an HNSW or IVF index can behave differently at the same recall level. Ollama 0.20.3 and the model tags above are the exact versions measured; tags move, so record digests if you reproduce this. The tokenisation check covered six facts per language for the token count only, not a per-language vocabulary analysis, and I did not test a second multilingual encoder or any script outside Korean and Japanese — Cyrillic, Arabic, Devanagari and Thai are untested here. The failure mode described is silent, which is the reason to measure it before an agent quotes a wrong number to a customer.</p>
 ]]></content:encoded></item><item><title>Ollama Client Timeout: What Actually Stops When Your Agent Gives Up</title><link>https://baeseokjae.github.io/posts/ollama-abandoned-request-cost-2026/</link><pubDate>Sun, 22 Nov 2026 16:52:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/ollama-abandoned-request-cost-2026/</guid><description>Measured on ollama 0.20.3 with qwen3:0.6b on one 2-vCPU CPU-only box: when the client closes the socket the generation is cancelled and the retry returns to idle speed (0.79-0.98 s by cell median, against quiet baselines of 0.37-1.02 s), but when the socket is left open the same retry waits 6.20-6.36 s, and behind a live client 11.29-41.19 s. Includes the server-side handler durations, the one-command check and the limits of a single-host run.</description><content:encoded><![CDATA[<p>Your agent harness logs <code>timeout after 60s</code> and moves on. On a hosted API that line means the work was billed and finished somewhere you cannot see. On a local Ollama box it can mean two opposite things: the server stopped the moment the connection died, or the 512-token generation is still running and the retry you are about to send queues behind it. The retry&rsquo;s own latency is what tells you which one happened — and it only tells you if something else is not already competing for the slot.</p>
 <p>This article answers one narrow question with a measurement on a single CPU-only host: after a client-side timeout, what is still running on the server, how long does it keep the slot, and what should the harness do instead of retrying immediately. The short answer from this run: closing the TCP connection is a real cancel on ollama 0.20.3, and a client that merely stops reading is not.</p>
 <h2 id="three-cases-the-timeout-log-line-cannot-distinguish">Three cases the timeout log line cannot distinguish</h2>
