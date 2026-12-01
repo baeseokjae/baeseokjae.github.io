@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Ollama Api Streaming on RockB</title><link>https://baeseokjae.github.io/tags/ollama-api-streaming/</link><description>Recent content in Ollama Api Streaming on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Thu, 26 Nov 2026 06:43:27 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/ollama-api-streaming/index.xml" rel="self" type="application/rss+xml"/><item><title>Ollama Client Timeout: What Actually Stops When Your Agent Gives Up</title><link>https://baeseokjae.github.io/posts/ollama-abandoned-request-cost-2026/</link><pubDate>Sun, 22 Nov 2026 16:52:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/ollama-abandoned-request-cost-2026/</guid><description>Measured on ollama 0.20.3 with qwen3:0.6b on one 2-vCPU CPU-only box: when the client closes the socket the generation is cancelled and the retry returns to idle speed (0.79-0.98 s by cell median, against quiet baselines of 0.37-1.02 s), but when the socket is left open the same retry waits 6.20-6.36 s, and behind a live client 11.29-41.19 s. Includes the server-side handler durations, the one-command check and the limits of a single-host run.</description><content:encoded><![CDATA[<p>Your agent harness logs <code>timeout after 60s</code> and moves on. On a hosted API that line means the work was billed and finished somewhere you cannot see. On a local Ollama box it can mean two opposite things: the server stopped the moment the connection died, or the 512-token generation is still running and the retry you are about to send queues behind it. The retry&rsquo;s own latency is what tells you which one happened — and it only tells you if something else is not already competing for the slot.</p>
+<p>This article answers one narrow question with a measurement on a single CPU-only host: after a client-side timeout, what is still running on the server, how long does it keep the slot, and what should the harness do instead of retrying immediately. The short answer from this run: closing the TCP connection is a real cancel on ollama 0.20.3, and a client that merely stops reading is not.</p>
+<h2 id="three-cases-the-timeout-log-line-cannot-distinguish">Three cases the timeout log line cannot distinguish</h2>
+<p>An HTTP timeout is a client-side decision. What the server does next depends on what happened to the connection, and there are three distinct states, not two.</p>
+<table>
+	<thead>
+			<tr>
+					<th>What the client did</th>
+					<th>What the server sees</th>
+					<th>What this run measured</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>Raised a read timeout and tore the connection down</td>
+					<td>The request context is cancelled</td>
+					<td>Generation stops; the retry runs at idle speed</td>
+			</tr>
+			<tr>
+					<td>Gave up on the response but kept the socket open</td>
+					<td>Nothing — the connection is alive</td>
+					<td>Generation continues; the retry queues behind it</td>
+			</tr>
+			<tr>
+					<td>Held the connection open with a longer generation (the control)</td>
+					<td>The first request is still active on the slot</td>
+					<td>The retry waits for the whole remaining generation</td>
+			</tr>
+	</tbody>
+</table>
+<p>The first row is the one operators assume, and it is also the one a poorly written harness fails to produce: many HTTP clients treat a read timeout as &ldquo;stop waiting for bytes&rdquo; while leaving the connection in the pool. That distinction is the whole mechanism, so the run below measures the closed-socket and socket-left-open arms against the same idle baseline on the same box, plus a held-open control whose first request is simply longer (160 tokens against 96). No arm drains the stream: every arm that keeps the connection open reads one chunk and then stops reading, so a client that keeps consuming its response to the end is not measured here.</p>
+<h2 id="what-the-server-code-says-should-happen">What the server code says should happen</h2>
+<p>In ollama&rsquo;s <code>server/routes.go</code>, the generate handler builds a client and passes the inbound HTTP request&rsquo;s own context into the generation call: <code>client.Generate(c.Request.Context(), &amp;req, fn)</code> (<a href="https://github.com/ollama/ollama/blob/main/server/routes.go">routes.go</a>). The Go standard library documents what that context does on a closed connection: for incoming server requests it &ldquo;is canceled when the client&rsquo;s connection closes, the request is canceled (with HTTP/2), or when the ServeHTTP method returns&rdquo; (<a href="https://raw.githubusercontent.com/golang/go/master/src/net/http/request.go">net/http request.go</a>). So the design intent is clear: a closed socket is a cancellation signal, and the server is expected to act on it.</p>
+<p>What the code does not tell you is how quickly that cancellation reaches the sampler, whether the slot frees at the same instant, or what a client that stops reading but keeps the connection open looks like from the server&rsquo;s side. Those are timing questions, and the numbers below come from the run.</p>
+<h2 id="how-the-measurement-was-set-up">How the measurement was set up</h2>
+<p>The host is a 2 vCPU, 11 GiB RAM machine with no GPU: <code>/api/ps</code> reported <code>size_vram=0</code> for the only loaded model. The server is ollama 0.20.3, the version reported by <code>/api/version</code> (<a href="https://github.com/ollama/ollama/releases/tag/v0.20.3">release page</a>), and the model is qwen3:0.6b (id <code>7df6b6e09427</code>, 522 MB), already resident before the run started.</p>
+<p>Every arm uses the same two prompts at temperature 0. The long prompt asks for 40 numbered facts about the printing press; the short prompt is <code>Reply with exactly one word: ready</code> with <code>num_predict: 16</code>. The long request streams as NDJSON, so the client can tell &ldquo;prompt evaluated, generation started&rdquo; from &ldquo;request accepted&rdquo; — in this run the first chunk arrived 1.41-2.27 s after the request. Only then does the arm decide what to do with the socket. The short request is timed end to end afterwards.</p>
+<p>There are four arms. The idle baseline sends only the short request. The closed-socket arm shuts the connection down with <code>shutdown(SHUT_RDWR)</code> after the first chunk and then retries immediately and at +1 s, +5 s and +6 s — the last delay is past the point where a 48-token generation would have finished on this host. The socket-left-open arm reads the first chunk, then stops reading and keeps the socket open while the retry is timed, with a 96-token generation still in flight. The held-open control does the same thing with a longer generation: it also holds the connection open and reads only the first chunk before timing the retry, while a 160-token generation is still running. Neither arm drains the stream, so the two differ in generation length, not in how much of the response the client consumed.</p>
+<p>The control arm is not decoration. Without it, a fast retry is indistinguishable from a probe that never managed to queue anything at all. All scripts are standard-library Python over <code>http.client</code>; there is no third-party client in the loop.</p>
+<h2 id="result-1-a-closed-socket-is-a-cancel-and-the-retry-costs-the-baseline">Result 1: a closed socket is a cancel, and the retry costs the baseline</h2>
+<p>The same 16-token request, measured with nothing else on the server and then immediately after the connection was torn down:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Arm</th>
+					<th>Retry wall time (s)</th>
+					<th>n</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>Idle baseline, nothing else running</td>
+					<td>0.372 (0.369-0.478)</td>
+					<td>3</td>
+			</tr>
+			<tr>
+					<td>Closed socket, retry immediately</td>
+					<td>0.982 (0.895-1.062)</td>
+					<td>3</td>
+			</tr>
+			<tr>
+					<td>Closed socket, retry at +1 s</td>
+					<td>0.788 (0.773-0.802)</td>
+					<td>3</td>
+			</tr>
+			<tr>
+					<td>Closed socket, retry at +5 s</td>
+					<td>0.807 (0.795-0.813)</td>
+					<td>3</td>
+			</tr>
+			<tr>
+					<td>Closed socket, retry at +6 s</td>
+					<td>0.804 (0.793-1.165)</td>
+					<td>3</td>
+			</tr>
+	</tbody>
+</table>
+<p>The immediate retry is roughly half a second slower than the idle baseline, and the three later cells agree with each other within 0.02 s while sitting 0.17-0.19 s below the immediate retry. How much of that gap is queueing and how much is the box is answered by the session&rsquo;s own spread: the baseline in the second probe run, taken later in the same session, was 0.535-1.019 s with a median of 0.573 s — a 0.48 s spread on a request that returns in well under a second — and the immediate retry&rsquo;s 0.982 s falls inside that range. The 0.61 s gap between the first baseline and the immediate retry is therefore the same order of magnitude as this box&rsquo;s own run-to-run variation. What is not in that range is the queued arm below: the identical request behind an unread, unclosed stream pays 6.2-6.4 s. Read as a whole, the column says the abandoned generation did not survive the socket close: a 48-token generation that takes 5.425 s end to end at 12.24 tok/s left no residue that a retry could measure.</p>
+<h2 id="independent-check-the-servers-own-handler-durations">Independent check: the server&rsquo;s own handler durations</h2>
+<p>The client-side timings above are one instrument. The ollama server logs every finished request on its own clock, so the same window was read back from the journal and kept as a plain-text extract.</p>
+<p>In the 45 <code>POST /api/generate</code> entries covering the run, the closed-socket cells appear at 1.41-2.27 s — the time at which the client closed, not the length the generation would have reached. The baseline requests in the same window are the two groups quoted above: 0.37-0.47 s from the control run and 0.53-1.02 s from the probe2 run. Requests made while the socket was deliberately left open sit at 6.20-6.76 s, and in the held-open control the two 160-token generation handlers ran 12.15 s and 41.97 s while their two 16-token retries logged 11.28 s and 41.18 s. The server&rsquo;s own accounting therefore agrees with the client: for the closed-socket arm the handler returned when the caller left, and for the two arms where the caller stayed, the handler ran to the end.</p>
+<h2 id="result-2-stop-reading-but-keep-the-socket-open-and-the-retry-pays">Result 2: stop reading but keep the socket open, and the retry pays</h2>
+<p>The identical experiment with one change — the client stops reading the stream but does not close the connection — produces a completely different retry:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Arm</th>
+					<th>First-request length</th>
+					<th>Retry wall time (s)</th>
+					<th>n</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>Socket left open</td>
+					<td>96 tokens</td>
+					<td>6.361 / 6.197</td>
+					<td>2</td>
+			</tr>
+			<tr>
+					<td>Socket held open, 160 tokens (control)</td>
+					<td>160 tokens</td>
+					<td>11.285 / 41.193</td>
+					<td>2</td>
+			</tr>
+	</tbody>
+</table>
+<p>The open-socket retries land at 6.2-6.4 s, close to the 5.4 s a full 48-token generation takes on this host and matching the 6.20-6.76 s handler durations in the server log for that arm. Nothing was cancelled, because from the server&rsquo;s point of view nothing was cancelled: an open connection is an open request, and the second request waits in line. This is the mechanism behind the report that &ldquo;the retry took longer than the first attempt&rdquo; — and it is a client bug, not a server one.</p>
+<p>A re-run of the shipped socket-left-open probe on the same host after this correction returned 6.265 s and 6.352 s, against the 6.361 s and 6.197 s above: the same band, twenty minutes later.</p>
+<p>The 160-token held-open arm is the same effect with a witness. The two control retries wait 11.29 s and 41.19 s, the second one almost exactly the length of the 160-token generation that was still streaming. The 3.6x spread between those two values is the decode rate on this CPU host varying between runs, which is why the article quotes both values instead of a mean. That control reads only the first chunk on the client side, so it is a &ldquo;connection held open&rdquo; witness rather than a drain; the server&rsquo;s own journal settles what happened next: the two generation handlers ran 12.15 s and 41.97 s while their 16-token retries logged 11.28 s and 41.18 s, so the unread stream did not stall the generation.</p>
+<h2 id="what-a-harness-should-do">What a harness should do</h2>
+<p>Three changes, in order of how much they matter on this stack.</p>
+<p>Close the connection, do not just stop reading. A read timeout on the response object is not a request cancellation. Whatever client the harness uses, the timeout path has to destroy the underlying TCP connection — <code>req.destroy()</code> in Node&rsquo;s <code>http</code> module, <code>response.close()</code> plus a non-pooled session in Python&rsquo;s <code>requests</code>, an aborted signal that actually shuts the socket in <code>httpx</code>. If the connection goes back into a keep-alive pool after a timeout, the next request reuses a stream the server still considers active.</p>
+<p>Retry only after the connection is gone. The closed-socket numbers above say a retry is cheap once the socket is down. If the harness retries on the same pooled connection, it is in the open-socket row and paying 6.3 s for a request that should have cost 0.8 s. If the timeout is enforced with <code>asyncio.wait_for</code> around an <code>httpx</code> stream without aborting the request, this is exactly what happens.</p>
+<p>Check the box before changing the timeout. One command distinguishes &ldquo;the server is idle, my retry is slow for another reason&rdquo; from &ldquo;something is still generating&rdquo;:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>curl -s http://127.0.0.1:11434/api/generate <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span>  -H <span style="color:#e6db74">&#39;Content-Type: application/json&#39;</span> <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span>  -d <span style="color:#e6db74">&#39;{&#34;model&#34;:&#34;qwen3:0.6b&#34;,&#34;prompt&#34;:&#34;Reply with exactly one word: ready&#34;,&#34;stream&#34;:false,&#34;options&#34;:{&#34;num_predict&#34;:16,&#34;temperature&#34;:0}}&#39;</span> <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span>  -w <span style="color:#e6db74">&#39;\nwall=%{time_total}s\n&#39;</span>
+</span></span></code></pre></div><p>Run it once when the box is quiet to get your own baseline, then again immediately after a timeout fires. On this host the quiet baselines across the session ran 0.37-1.02 s and a queued retry is 6 s or more, so the two are not close. <code>/api/ps</code> alongside it shows whether the model is still resident: in this run <code>load_duration</code> stayed between 0.18 s and 0.46 s across twelve retries and the model never left memory, because <code>keep_alive</code> defaults to five minutes (<a href="https://github.com/ollama/ollama/blob/main/docs/api.md">API docs</a>). A cancelled request therefore costs no reload — which removes model loading as an explanation for the slow retry.</p>
+<h2 id="when-the-retry-is-slow-and-nothing-was-abandoned">When the retry is slow and nothing was abandoned</h2>
+<p>If your numbers look like the closed-socket row and the retry is still slow, the cause is elsewhere, and each candidate has a measured page behind it. A second live client or a higher <code>OLLAMA_NUM_PARALLEL</code> turns that held-open row into your normal case; that queue is measured in <a href="/posts/ollama-concurrent-requests-latency-2026/">Ollama concurrent requests and latency</a>. A long prompt is paid before the first token arrives, and the arithmetic of prefill plus decode plus tool overhead against a 600 s client timeout is in <a href="/posts/local-agent-turn-time-budget-2026/">the agent turn time budget</a>. A model swap inside the turn costs a load, measured in <a href="/posts/ollama-keep-alive-model-switch-latency-2026/">keep-alive and model switch latency</a>, and a changing prompt prefix costs a cache rebuild, measured in <a href="/posts/local-agent-prompt-cache-invalidation-2026/">prompt cache invalidation</a>. Where the timeout itself is configured on the client side is covered in the <a href="/posts/ollama-api-local-llm-integration-developer-guide-2026/">Ollama API integration guide</a>; if the fix is to shrink the generation instead, <a href="/posts/best-ollama-models-coding-2026/">the coding-model comparison</a> covers that trade.</p>
+<p>One more limit is worth stating plainly: this run never abandoned a request during prompt evaluation. Every abandoned request here had already produced its first chunk, so the measured cancellation happens during decode. A client that times out while a long prompt is still being prefilled is a different case and is not covered by these numbers.</p>
+<h2 id="limits-and-what-was-not-tested">Limits and what was not tested</h2>
+<p>One host, one model, CPU only. Decode rate moved between roughly 4 and 12 tok/s across runs, so the absolute seconds are specific to this machine and should not be quoted as an ollama benchmark; the direction — close is cheap, open is not — is what transfers.</p>
+<p><code>OLLAMA_NUM_PARALLEL</code> was not set explicitly and could not be read from the server process environment; one runner process was observed. Nothing here should be generalised to <code>num_parallel</code> greater than 1, where a cancelled request and a queued one can occupy different slots. Endpoint coverage is narrow in both directions: every abandoned generation was an <code>/api/generate</code> request with <code>stream: true</code>, while every timed retry was an <code>/api/generate</code> request with <code>stream: false</code>; <code>/api/chat</code>, embeddings and other endpoints were not tested at all. No arm read a stream to completion either, so a client that drains its response to the end is untested. The socket-left-open arm has two repetitions and one generation length, and the HTTP-level detail (RST versus FIN) was not instrumented. Memory beyond <code>/api/ps</code> residency was not sampled.</p>
+<h2 id="reproduce-it">Reproduce it</h2>
+<p>The probe scripts, the raw JSONL records, the aggregate summary and the server-log extract are in the site repository under <code>research/evidence/ollama-abandoned-request-cost-2026/</code>, published so the numbers above can be re-derived rather than trusted:</p>
+<ul>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/ollama-abandoned-request-cost-2026/abandon_probe.py">abandon_probe.py</a> — closed-socket arm and the +0/+1/+5/+6 s retry cells, standard library only</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/ollama-abandoned-request-cost-2026/open_socket_probe.py">open_socket_probe.py</a> — the socket-left-open arm: reads one chunk, stops reading, keeps the socket open, times the retry; 96-token generation, temperature 0</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/ollama-abandoned-request-cost-2026/control_probe.py">control_probe.py</a> — idle baseline and the held-open control: reads one chunk, keeps the connection open while a 160-token generation runs, then times the retry</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/ollama-abandoned-request-cost-2026/probe2.jsonl">probe2.jsonl</a> — per-request records including <code>load_duration</code>, <code>prompt_eval_duration</code> and <code>eval_count</code></li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/ollama-abandoned-request-cost-2026/control.jsonl">control.jsonl</a> and <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/ollama-abandoned-request-cost-2026/open_socket.jsonl">open_socket.jsonl</a> — the control arm and the original socket-left-open records</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/ollama-abandoned-request-cost-2026/open_socket_recheck.jsonl">open_socket_recheck.jsonl</a> — a re-run of <code>open_socket_probe.py</code> at 17:07Z that returned 6.265 s and 6.352 s</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/ollama-abandoned-request-cost-2026/summary.json">summary.json</a> — the aggregates every table cell above is taken from</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/ollama-abandoned-request-cost-2026/server_journal_generate.txt">server_journal_generate.txt</a> — the 45 handler-duration lines read back from the ollama journal</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/ollama-abandoned-request-cost-2026/METHOD.md">METHOD.md</a> — arm-by-arm procedure, including how the original socket-left-open records were produced</li>
+</ul>
+<p>The scripts talk to <code>127.0.0.1:11434</code> only and contain no credentials or third-party downloads. Each needs a resident <code>qwen3:0.6b</code> and takes a minute or two on this host.</p>
+<p>The result that matters for the decision that prompted this piece is small and unglamorous: a client timeout is a cancel on this stack only if the client actually closes the connection, and a harness that leaks the socket pays for the abandoned generation twice — once in the turn that timed out, and again in the retry that queued behind it.</p>
+]]></content:encoded></item></channel></rss>
