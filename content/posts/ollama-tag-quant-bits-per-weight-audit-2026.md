@@ -1,9 +1,7 @@
 ---
 date: 2026-11-03 00:30:00+00:00
-lastmod: 2026-11-09 07:40:19+00:00
-description: A 32B Ollama tag can serve a 20.2 GB file. Read its declared quantization,
-  separate model and projector bytes, and use matching tensor counts for bits per
-  weight.
+lastmod: '2026-11-30T17:27:02+00:00'
+description: A 32B Ollama tag can serve a 20.2 GB file. Read its declared quantization, separate model and projector bytes, and use matching tensor counts for bits per weight.
 draft: false
 schema: schema-ollama-tag-quant-bits-per-weight-audit-2026
 tags:
@@ -14,7 +12,15 @@ tags:
 - model sizing
 - bits per weight
 - artifact provenance
-title: Reading an Ollama Model's Quantization and Size From Its Registry Manifest
+title: Check an Ollama Model’s Quantization Before You Download
+cover:
+  image: /images/ollama-tag-quant-bits-per-weight-audit-2026-presentation.png
+  alt: 'Conceptual checklist for reading a model manifest: Model layer, then Projector layer, then Declared quantization. Separate layer sizes before interpreting the download.'
+  caption: Separate layer sizes before interpreting the download. Conceptual illustration; see article for evidence and limits.
+  relative: false
+  hidden: false
+images:
+- /images/ollama-tag-quant-bits-per-weight-audit-2026-presentation.png
 ---
 
 You ran `ollama pull qwen3:32b` and got a model file of about 20.2 GB, or 18.8 GiB. A nominal 32-billion-parameter model needs 64 GB for bf16 weights alone. The downloaded model file is about 31.6% of that nominal baseline, not one-fifth. The tag says `32b`, but it does not spell out the quantization recipe.
