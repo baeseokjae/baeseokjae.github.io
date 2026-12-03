@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Agent Cron Overlap on RockB</title><link>https://baeseokjae.github.io/tags/agent-cron-overlap/</link><description>Recent content in Agent Cron Overlap on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Thu, 03 Dec 2026 08:15:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/agent-cron-overlap/index.xml" rel="self" type="application/rss+xml"/><item><title>A Stalled Local Agent Still Looks Healthy: Detecting Silent Generation Stalls</title><link>https://baeseokjae.github.io/posts/local-agent-stall-watchdog-2026/</link><pubDate>Thu, 03 Dec 2026 08:15:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/local-agent-stall-watchdog-2026/</guid><description>A 1,361-token prefill left an Ollama stream byte-silent for 77.98 s and a queued second request waited 12.33 s for its first chunk, so a fixed 30 s &amp;#39;no token&amp;#39; watchdog kills healthy runs. Four measured runs support a phase split instead: a prompt-sized prefill budget, then a 10 s decode gap, with zero false positives and a true-positive rate that is still unmeasured.</description><content:encoded><![CDATA[<p>An agent turn against a local model can stop producing tokens and never raise an error. The HTTP stream stays open, the process stays alive, the scheduler sees work in progress, and the turn budget drains in silence. When the next scheduled run starts, it does not fail fast either: it lands in the same queue and both requests now wait on each other&rsquo;s shadow.</p>
+<p>Here is the answer this article can defend with measurement. A fixed &ldquo;no token for N seconds&rdquo; rule cannot be calibrated safely on a local model, because most of a request&rsquo;s silence is legitimate. In four runs on a CPU-only Ollama 0.20.3 server, a healthy 1,361-token prompt produced 77.98 s of byte-silence before its first chunk, and a second request queued behind an active generation waited 12.33 s before its first chunk. A 30 s rule false-positived on 1 of those 4 runs — every long-prompt run — and a 10 s rule on 2 of 4. What survives is a phase split: a prefill budget sized from the prompt token count, then a much tighter decode-gap budget armed only when the first token arrives. On the same four runs that split produced zero false positives, with the 10 s decode budget sitting 15.2x above the worst observed decode gap. It has not been validated against a real stall, and the last section is explicit about why.</p>
+<h2 id="the-failure-mode-silence-that-no-component-classifies">The failure mode: silence that no component classifies</h2>
+<p>The client holds an open chunked response and a socket that has sent nothing for a minute. Nothing in that state distinguishes &ldquo;the model is still reading a large prompt&rdquo; from &ldquo;the runtime died holding the slot&rdquo; from &ldquo;this request is second in line.&rdquo; An agent supervisor that watches for process exit sees a healthy child; a watchdog that watches for HTTP errors sees a 200. The only signal available is time, which is why operators reach for a constant — and why the constant is the thing that breaks.</p>
+<p><code>keep_alive</code> makes the second half of the problem worse. Ollama keeps a model resident for <a href="https://docs.ollama.com/faq">5 minutes by default</a>, so a stalled turn does not release memory and the next cron tick queues behind it instead of reusing a free server. The <code>/api/ps</code> snapshot taken right after the runs below reported <code>expires_at</code> 2026-12-03T06:59:22Z against a last request near 06:54:22Z, which is that default doing its job.</p>
+<h2 id="what-a-fixed-threshold-does-to-healthy-runs">What a fixed threshold does to healthy runs</h2>
+<p>Four single-shot streaming requests were issued to <code>/api/chat</code> on one localhost server: a small baseline, a long prompt built to push prefill into the tens of seconds, and a pair of overlapping requests to create a queue. Every NDJSON line was timestamped. &ldquo;Silence before first chunk&rdquo; is the time from request write to the first byte; &ldquo;longest decode gap&rdquo; is the largest delta between consecutive chunks after that.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Run</th>
+					<th>Prompt tokens</th>
+					<th>Decoded tokens</th>
+					<th>Silence before first chunk</th>
+					<th>Longest decode gap</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>baseline, small prompt</td>
+					<td>20</td>
+					<td>40</td>
+					<td>6.10 s</td>
+					<td>0.66 s</td>
+			</tr>
+			<tr>
+					<td>long prompt (1,361 tokens)</td>
+					<td>1,361</td>
+					<td>6</td>
+					<td>77.98 s</td>
+					<td>0.13 s</td>
+			</tr>
+			<tr>
+					<td>follower behind an active run</td>
+					<td>20</td>
+					<td>12</td>
+					<td>12.33 s</td>
+					<td>0.06 s</td>
+			</tr>
+			<tr>
+					<td>head of the overlapping pair</td>
+					<td>22</td>
+					<td>200</td>
+					<td>0.90 s</td>
+					<td>0.12 s</td>
+			</tr>
+	</tbody>
+</table>
+<p>The long-prompt run is healthy by every other measure. Its final chunk reports <code>done_reason: &quot;length&quot;</code>, <code>prompt_eval_count: 1361</code>, <code>prompt_eval_duration: 77501051332</code> nanoseconds, and a 78.37 s total; the model read the whole prompt at roughly 17.6 tokens per second and then decoded normally. The 77.98 s gap is prefill, not failure. Any rule that fires at 30 s or below kills it: 1 of 4 runs, which is 100% of the long-prompt runs in this sample. At 10 s the follower&rsquo;s 12.33 s queue wait is caught too, so the rule false-positives on half the sample.</p>
+<p>The absolute seconds are the least portable part of this. They come from one 2-vCPU shared host running other agent work, with <code>qwen3:0.6b</code> (Q4_K_M) loaded entirely in system memory — <code>/api/ps</code> reported <code>size_vram: 0</code>. On faster hardware the prefill shrinks. What does not shrink is the ratio: in these runs the decode gaps never exceeded 0.66 s while pre-silence reached 12–78 s, two orders of magnitude apart.</p>
+<h2 id="what-the-stream-reports-and-when">What the stream reports, and when</h2>
+<p>Ollama&rsquo;s <a href="https://raw.githubusercontent.com/ollama/ollama/main/docs/api.md"><code>POST /api/chat</code></a> is a streaming endpoint that emits a series of NDJSON objects and, when <code>stream</code> is false, a single object. The statistics live in the terminating object only: <code>done_reason</code>, plus <code>total_duration</code>, <code>load_duration</code>, <code>prompt_eval_count</code>, <code>prompt_eval_duration</code>, <code>eval_count</code> and <code>eval_duration</code>, all in nanoseconds. That is enough to attribute a completed request after the fact — this run used <code>prompt_eval_duration</code> to prove the 77.98 s was prefill — but it is useless to a live watchdog, which sees those counters only when the request it wanted to kill has already ended.</p>
+<p>Neither does the model inventory help during the wait. <code>/api/ps</code> returns loaded-model facts — <code>name</code>, <code>model</code>, <code>size</code>, <code>digest</code>, <code>details</code>, <code>expires_at</code>, <code>size_vram</code> — and the 0.20.3 response here also carried <code>context_length: 4096</code>. There is no per-request, phase or queue field in that schema. A loaded model at <code>size_vram: 0</code> tells you inference is on CPU; it does not tell you which of two open streams is decoding.</p>
+<p>So the client is left with one usable signal, arrival time, and it has to interpret arrival time differently before and after the first token.</p>
+<h2 id="why-a-queue-wait-is-legitimate-silence">Why a queue wait is legitimate silence</h2>
+<p>The follower&rsquo;s 12.33 s was not a fault either. Ollama&rsquo;s documentation states that for a given model, parallel request processing depends on available memory, and that if memory is insufficient &ldquo;all new requests will be queued until the new model can be loaded&rdquo; with queued requests processed in order. <code>OLLAMA_NUM_PARALLEL</code> defaults to 1 on backends other than MLX on Metal, and the server only rejects with a 503 overloaded error once <code>OLLAMA_MAX_QUEUE</code> — default 512 — is exceeded. Under those defaults, a second agent turn on a single-model server is <em>supposed</em> to be silent for the length of the request ahead of it.</p>
+<p>That bounding is what makes a prefill/queue budget defensible at all: silence during the wait is bounded by the head request&rsquo;s duration plus the queue depth, not unbounded. It also means a queue wait cannot be separated from a stall by timing alone. A 12 s decode-gap budget would have killed the follower; a 12 s budget armed only after its first token would not.</p>
+<p>The queueing mechanism itself was inferred from the documented defaults rather than instrumented: this run overrode neither <code>OLLAMA_NUM_PARALLEL</code> nor <code>OLLAMA_MAX_QUEUE</code>, and it did not read server logs, so no claim is made that the slot state was observed directly.</p>
+<h2 id="the-phase-split-two-budgets-one-threshold-each">The phase split: two budgets, one threshold each</h2>
+<p>The detector that follows from the measurements does three things.</p>
+<ol>
+<li><strong>Before the first token</strong>, compute a ceiling from the prompt itself. Take the prompt token count (from your tokenizer, or a conservative characters/4 estimate) and divide by a prefill floor you are willing to defend — not the fast number you hope for. At the observed 17.6 tokens/s, 1,361 prompt tokens cost 77.5 s; a 5 tokens/s floor would have allowed 272 s for the same prompt, and adding a 30 s startup allowance gives a ~302 s prefill budget. This is deliberately loose: the cost of a false positive here is a killed healthy run.</li>
+<li><strong>At the first chunk</strong>, arm a decode budget of seconds, not minutes. The worst decode gap across the four runs was 0.66 s; 10 s leaves a 15.2x margin and stays inside the 12.33 s queue wait that a single flat threshold would have tripped.</li>
+<li><strong>On expiry</strong>, record the phase, the elapsed silence, the prompt token count and the model digest, then cancel the request and let the retry policy decide what happens next.</li>
+</ol>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span><span style="color:#66d9ef">def</span> <span style="color:#a6e22e">phase_aware_watchdog</span>(prompt_tokens: int,
+</span></span><span style="display:flex;"><span>                         prefill_floor_tps: float <span style="color:#f92672">=</span> <span style="color:#ae81ff">5.0</span>,
+</span></span><span style="display:flex;"><span>                         startup_grace_s: float <span style="color:#f92672">=</span> <span style="color:#ae81ff">30.0</span>,
+</span></span><span style="display:flex;"><span>                         decode_budget_s: float <span style="color:#f92672">=</span> <span style="color:#ae81ff">10.0</span>):
+</span></span><span style="display:flex;"><span>    prefill_budget <span style="color:#f92672">=</span> prompt_tokens <span style="color:#f92672">/</span> prefill_floor_tps <span style="color:#f92672">+</span> startup_grace_s
+</span></span><span style="display:flex;"><span>    silent <span style="color:#f92672">=</span> <span style="color:#ae81ff">0.0</span>            <span style="color:#75715e"># seconds since the last byte</span>
+</span></span><span style="display:flex;"><span>    first_token_seen <span style="color:#f92672">=</span> <span style="color:#66d9ef">False</span>
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">while</span> <span style="color:#66d9ef">True</span>:
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">if</span> <span style="color:#f92672">not</span> first_token_seen:
+</span></span><span style="display:flex;"><span>            <span style="color:#66d9ef">if</span> silent <span style="color:#f92672">&gt;</span> prefill_budget:
+</span></span><span style="display:flex;"><span>                <span style="color:#66d9ef">return</span> <span style="color:#e6db74">&#34;stall_before_first_token&#34;</span>
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">elif</span> silent <span style="color:#f92672">&gt;</span> decode_budget_s:
+</span></span><span style="display:flex;"><span>            <span style="color:#66d9ef">return</span> <span style="color:#e6db74">&#34;stall_during_decode&#34;</span>
+</span></span><span style="display:flex;"><span>        chunk <span style="color:#f92672">=</span> read_with_timeout(silent_deadline())
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">if</span> chunk <span style="color:#f92672">is</span> <span style="color:#66d9ef">None</span>:
+</span></span><span style="display:flex;"><span>            <span style="color:#66d9ef">continue</span>
+</span></span><span style="display:flex;"><span>        silent <span style="color:#f92672">=</span> <span style="color:#ae81ff">0.0</span>
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">if</span> chunk<span style="color:#f92672">.</span>get(<span style="color:#e6db74">&#34;message&#34;</span>) <span style="color:#f92672">is</span> <span style="color:#f92672">not</span> <span style="color:#66d9ef">None</span>:
+</span></span><span style="display:flex;"><span>            first_token_seen <span style="color:#f92672">=</span> <span style="color:#66d9ef">True</span>
+</span></span></code></pre></div><p>The decode budget is the only constant that survived measurement, and even it is a margin over four healthy runs, not a validated cut-off. Treat the 10 s as a starting value to be re-derived on your own hardware from your own gap distribution, not as a number to copy.</p>
+<h2 id="what-to-kill-when-the-budget-expires">What to kill when the budget expires</h2>
+<p>Cancel the request, not the daemon. Unloading a shared model or restarting <code>ollama serve</code> punishes every other agent on the box and, with <code>keep_alive</code> at its default, the model would have to be reloaded from disk before the next turn can start. Closing the client socket is enough to free the slot the stalled turn held, and it leaves the resident model in place for the retry.</p>
+<p>Then write down enough to compare the next occurrence: the run label, prompt token count, seconds of silence, phase at expiry, model name and digest, and whether a second request was in flight. The <code>/api/ps</code> snapshot belongs in that record too — <code>size_vram</code> and <code>expires_at</code> are the two fields that tell you whether the box was oversubscribed at the time.</p>
+<h2 id="replaying-the-traces-without-a-model">Replaying the traces without a model</h2>
+<p>The four per-chunk timestamp series, the <code>/api/ps</code> snapshot and the method record ship with this article, so the gap statistics can be recomputed on a laptop with no model installed:</p>
+<ul>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/local-agent-stall-watchdog-2026/summary.json"><code>summary.json</code></a> — per-run first-chunk time, gap median/p95/max, chunk counts and final counters</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/local-agent-stall-watchdog-2026/raw_long_prefill.json"><code>raw_long_prefill.json</code></a> — the 77.98 s case, chunk by chunk</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/local-agent-stall-watchdog-2026/raw_queued_follower.json"><code>raw_queued_follower.json</code></a> — the 12.33 s queue wait</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/local-agent-stall-watchdog-2026/raw_baseline.json"><code>raw_baseline.json</code></a> and <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/local-agent-stall-watchdog-2026/raw_queue_head.json"><code>raw_queue_head.json</code></a> — the 0.66 s and 0.12 s decode cases</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/local-agent-stall-watchdog-2026/raw_ps_after.json"><code>raw_ps_after.json</code></a> — the <code>/api/ps</code> response</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/local-agent-stall-watchdog-2026/method.md"><code>method.md</code></a> — workloads, instrument behaviour and the false-positive arithmetic</li>
+</ul>
+<p>One caveat about what the fixtures contain: the instrument recorded each chunk&rsquo;s timestamp and content length, and the content length was 0 for every chunk. The number of stream lines is within one of <code>eval_count</code> in every run — 39 for 40 eval tokens, 5 for 6, 11 for 12 and 199 for 200 — because the terminating NDJSON line carries the done counters and no token. The files therefore support cadence analysis, not token-content analysis. Replaying them reproduces the gap statistics in the table; it does not reproduce the text.</p>
+<h2 id="what-this-does-not-establish">What this does not establish</h2>
+<p>No genuine stall was induced. The <code>ollama serve</code> process on this host runs as the user <code>ollama</code> (pid 1029915) and this run had no signal permission over it, so the deterministic experiment — <code>SIGSTOP</code> the runner mid-decode, confirm the stream stays open with no bytes, verify that the decode budget fires — was not performed. There is therefore no measured true-positive rate, and the kill policy above is design guidance rather than a validated procedure.</p>
+<p>The rest of the sample is similarly narrow: one request per workload on a shared 2-vCPU host with concurrent agent load, a single model (<code>qwen3:0.6b</code>, Q4_K_M), CPU-only inference, localhost transport, no repetition, and no server-log inspection. All four runs ended on a client-side <code>num_predict</code> cap with <code>done_reason: &quot;length&quot;</code>, so natural end-of-generation is not in the sample either. The 77.98 s figure will not reproduce on faster hardware; the durable claims are the phase structure, the ratio between decode gaps and pre-token silence, and the fact that the completion counters arrive too late to classify an ongoing wait.</p>
+<p>If your long-prompt runs trip a decode-gap budget while still emitting, the split is wrong for your workload and the number should go up. If a stalled run&rsquo;s silence stays below a prompt-sized budget, the budget is too generous and the false-negative mode is what you need to measure next — that is the experiment this article has not run.</p>
+<p>Two adjacent pieces frame the rest of the problem. <a href="/posts/local-agent-turn-time-budget-2026/">A wall-clock turn budget</a> bounds how long a whole turn may take, which is a different control: a turn budget kills a healthy run only when it is set below that run&rsquo;s prefill duration. The linked article&rsquo;s own example uses a 600 s per-request budget, so its 148.19 s turn fits inside that budget comfortably. This detector is what lets you keep a generous turn budget without keeping a dead one. <a href="/posts/ollama-concurrent-requests-latency-2026/">The server-side latency measurement</a> covers what happens inside the queue, while <a href="/posts/local-llm-concurrent-agent-sessions-2026/">concurrent agent sessions</a> explains why a second scheduled run joins that queue instead of failing. <a href="/posts/agent-tool-call-repeatability-2026/">Repeatability of tool calls</a> is the other half of a healthy turn — a run that produces tokens but repeats the same call is a different failure, and a watchdog that counts bytes will not see it. <a href="/posts/agent-doctor-local-observability/">Local observability</a> is where these counters belong once they exist.</p>
+]]></content:encoded></item></channel></rss>
