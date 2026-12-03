@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Embedding Dimension Mismatch on RockB</title><link>https://baeseokjae.github.io/tags/embedding-dimension-mismatch/</link><description>Recent content in Embedding Dimension Mismatch on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Thu, 03 Dec 2026 05:37:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/embedding-dimension-mismatch/index.xml" rel="self" type="application/rss+xml"/><item><title>Agent Memory Restore Drill: Can You Rebuild the Store and Keep Recall? (2026)</title><link>https://baeseokjae.github.io/posts/agent-memory-restore-drill-2026/</link><pubDate>Thu, 03 Dec 2026 05:30:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-memory-restore-drill-2026/</guid><description>A runnable restore drill for agent memory: 20 facts, 2 namespaces, 10 probes on local Ollama. Text-only imports return nothing without an error, and a missing namespace column keeps recall@3 but breaks top-1 in 6 of 10 probes.</description><content:encoded><![CDATA[<p>A rebuild that completes is not a restore. Every row count can match, the service can start, the agent can answer — and recall can still be gone, because the thing you backed up was text, while the thing queries hit was vectors plus the metadata that scopes them.</p>
+<p>This article is a drill you can run in about a minute on a laptop, and the numbers from running it. It uses a 20-fact store with two namespaces, 10 probes with known correct answers, and a local Ollama runtime, so the whole comparison is exact-scan cosine and nothing is hidden behind an approximate index. The result is not uniform: rebuilding with the wrong embedding model fails loudly, while dropping the namespace column silently returns the other tenant&rsquo;s answer first.</p>
+<h2 id="what-a-restore-actually-has-to-rebuild">What a restore actually has to rebuild</h2>
+<p>A vector memory is three layers pretending to be one: the source text, the vectors, and the metadata that scopes a query. <a href="/posts/agent-memory-architecture-guide-2026/">The agent memory architecture guide</a> compares how Mem0, Zep, Letta and LangGraph Store split those layers. For a restore, the split matters because each layer is exported differently. sqlite-vec keeps vectors in <code>vec0</code> virtual tables and separates <a href="https://raw.githubusercontent.com/asg017/sqlite-vec/main/README.md">metadata, auxiliary and partition-key columns</a> from the vector payload itself. pgvector keeps vectors in typed columns — <a href="https://raw.githubusercontent.com/pgvector/pgvector/master/README.md"><code>vector</code> up to 2,000 dimensions, <code>halfvec</code> up to 4,000</a> — and builds HNSW or IVFFlat indexes over those rows. Neither README defines an export format, and neither promises anything about recall after a reload.</p>
+<p>So a backup has to carry, at minimum:</p>
+<ol>
+<li>the source text, so vectors can be regenerated at all;</li>
+<li>the vectors, or the exact model tag, digest and width needed to regenerate a compatible space;</li>
+<li>the metadata that scopes every query — namespace, tenant, user, validity window.</li>
+</ol>
+<p>Graph-shaped memory makes the same distinction in its own language. Graphiti describes episodes as <a href="https://raw.githubusercontent.com/getzep/graphiti/main/README.md">&ldquo;the raw data as ingested — the ground truth stream&rdquo;</a> and treats entities and facts as derived records with temporal validity, so the raw layer is the part that has to survive. If your export is a list of facts with no episodes, a re-extraction may produce a different graph even from identical inputs.</p>
+<h2 id="why-width-is-a-schema-event-not-a-formatting-detail">Why width is a schema event, not a formatting detail</h2>
+<p>Embedding width is a property of the model, not of your pipeline. The <a href="https://huggingface.co/nomic-ai/nomic-embed-text-v1.5/raw/main/README.md">nomic-embed-text-v1.5 card</a> lists 768 dimensions at 8,192 sequence length, with 512/256/128/64-dimension rows produced by Matryoshka truncation of the same model. The <a href="https://huggingface.co/Snowflake/snowflake-arctic-embed-xs/raw/main/README.md">Snowflake Arctic Embed family table</a> lists the 33M-parameter <code>-s</code> model at 384 dimensions and the 110M <code>-m</code> model at 768. The same model can also emit different widths on request: Ollama&rsquo;s <a href="https://raw.githubusercontent.com/ollama/ollama/main/docs/api.md"><code>POST /api/embed</code></a> documents a <code>dimensions</code> parameter, and on the 0.20.3 runtime used here <code>nomic-embed-text</code> returned 768 floats by default and 384 with <code>dimensions: 384</code> for the same input. The <a href="/posts/agent-memory-embedding-swap-recall-2026/">embedding-swap harness</a> measures the other half of that problem: a same-width model swap keeps the table valid but changes which neighbours come back.</p>
+<p>That means a rebuild which changes the model, or the <code>dimensions</code> value, cannot be inserted into an existing fixed-width table without a schema change or a truncation step. In the drill, the insert is rejected with a plain width check:</p>
+<pre tabindex="0"><code>ValueError: dimension mismatch: table is 768-dim, record a01 provides 384 floats
+</code></pre><p>Loud, specific, easy to fix. Keep that error in mind, because the next failure produces no message at all.</p>
+<h2 id="the-drill-20-facts-2-namespaces-10-probes">The drill: 20 facts, 2 namespaces, 10 probes</h2>
+<p>Everything below is measured, not modelled. The fixture, the store, the drill script and the raw request/response traces are published next to this article.</p>
+<p>The fixture holds 20 short fact statements in two namespaces, <code>alpha</code> and <code>beta</code>. Five subjects — deploy freeze date, on-call owner, staging region, release train day, escalation channel — appear in both namespaces with different values, so a namespace-blind store has a wrong-but-similar twin to return. Ten probes ask for one fact each and record the expected id; six of them target those shared subjects. Scoring is recall@3 (the correct id appears anywhere in the top 3) plus top-1 correctness, which is what a pipeline returning a single answer actually uses.</p>
+<p>Runtime: Ollama 0.20.3, CPU only, exact brute-force cosine over stored vectors — no HNSW, no IVF, no approximation to confuse the comparison. Models were <code>nomic-embed-text:latest</code> (digest <code>0a109f422b47</code>, 768 dims) and <code>snowflake-arctic-embed:33m</code> (digest <code>e8db018629b4</code>, 384 dims). The whole run took 18.7 seconds of wall time, including eight <code>POST /api/embed</code> requests (three document batches and five query batches).</p>
+<pre tabindex="0"><code>cd research/evidence/agent-memory-restore-drill-2026/drill
+python3 drill.py
+</code></pre><ul>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-restore-drill-2026/drill/store.py"><code>store.py</code></a> — embed, persist <code>{id, namespace, text, model, model_id, dim, vector}</code>, exact cosine search</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-restore-drill-2026/drill/drill.py"><code>drill.py</code></a> — six scenarios against one fixture</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-restore-drill-2026/drill/fixture.json"><code>fixture.json</code></a> — the 20 facts and 10 probes with expected ids</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-restore-drill-2026/drill/results.json"><code>results.json</code></a> — per-probe ranks, error strings, timings, model digests</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-restore-drill-2026/drill/raw/b1-crossmodel-embed.jsonl"><code>raw/b1-crossmodel-embed.jsonl</code></a> — the wire request and response from the failing cross-model batch</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-restore-drill-2026/drill/generate_cover.py"><code>generate_cover.py</code></a> — the script that turns results.json into the chart above</li>
+</ul>
+<h2 id="baseline-and-the-control-that-should-work">Baseline and the control that should work</h2>
+<p>The baseline store embeds all 20 facts with <code>nomic-embed-text</code> and filters probes by namespace: 10/10 recall@3, 10/10 top-1.</p>
+<p>The control is the restore path people describe when they say &ldquo;we only need the text&rdquo;. Export <code>{id, namespace, text}</code>, drop the vectors, re-embed with the same model tag, rebuild the table at the observed width. Result: 10/10 recall@3 and 10/10 top-1 — identical to baseline, because the same model on the same text produces the same vectors and cosine ranking is deterministic.</p>
+<p>That control matters for expectations. Re-embedding is not the risk. Skipping it, half-doing it, or losing the scoping column is. The write path that filled the store is a separate failure surface — whether facts arrive, update and delete correctly is measured in <a href="/posts/agent-memory-write-path-reliability-2026/">the write-path reliability protocol</a>, which reports no vendor numbers of its own.</p>
+<h2 id="scenario-a-text-only-import-no-re-embed">Scenario A: text-only import, no re-embed</h2>
+<p>Import the exported rows into a store whose vector column stays empty. This is what a naive <code>INSERT</code> from a CSV or JSON dump does when the importer maps only the columns it knows about.</p>
+<p>Twenty rows landed. Zero had vectors. No exception was raised. Queries returned an empty candidate list, which scores 0/10 recall@3 and 0/10 top-1.</p>
+<p>The failure signature is the part worth memorising: a successful import, a correct row count, and an empty retrieval set. A store that instead rejects null vectors turns this into a loud error at import time, which is the better design — but many pipelines log the import as complete and surface the problem later as &ldquo;the assistant stopped citing anything&rdquo;. If your restore script reports <code>imported: 20</code> and nothing else, this scenario is invisible to it.</p>
+<h2 id="scenario-b-the-other-model-and-two-very-different-outcomes">Scenario B: the other model, and two very different outcomes</h2>
+<p>Re-embed both corpora with <code>snowflake-arctic-embed:33m</code> (384 dims) and try to insert into the existing 768-dim table. The width check rejects the first row: <code>dimension mismatch: table is 768-dim, record a01 provides 384 floats</code>. Nothing is queried, so nothing is silently wrong — the loud half of the failure.</p>
+<p>Then rebuild the table at 384 dimensions and query with the same model. Recall@3 stayed at 10/10 and top-1 at 10/10. On this fixture the other model reconstructed the rankings completely, which is a useful counterweight to the assumption that a model change automatically destroys retrieval: at 20 clearly-worded facts, both models put the right record first.</p>
+<p>So the model change is not what hurts. What hurts is leaving the storage contract half-migrated — a 384-dim encoder pointed at a 768-dim table. And a 10/10 here is evidence about this fixture, not a promise for your corpus: a larger store with near-duplicate facts and domain jargon is where embedding spaces actually diverge.</p>
+<h2 id="scenario-c-namespace-dropped-recall-looks-fine-answers-are-wrong">Scenario C: namespace dropped, recall looks fine, answers are wrong</h2>
+<p>Re-embed correctly with the same model, but export without the <code>namespace</code> field. This is the most common real-world variant: the text and the ids survive a migration, the tenant scoping does not, because it lived in a metadata column nobody thought of as content.</p>
+<p>Recall@3: 10/10. The correct record was still inside the top three for every probe. Top-1: 4/10. Six of ten first answers came from the other namespace.</p>
+<p>The probe-level ranks make the mechanism explicit. Asking &ldquo;When does the Atlas deploy freeze begin?&rdquo; in <code>alpha</code> returns <code>b01</code> (the beta date, 2026-09-15) first and <code>a01</code> (the alpha date, 2026-03-02) second. p01 and p02 carry identical question text, so this is not a wording tie: for the same query the beta fact scored higher, in both namespaces. Three of the six shared-subject probes (p01, p03, p05) returned the wrong namespace at rank 1, all of them alpha probes. &ldquo;How long are chat transcripts retained before deletion?&rdquo; behaves the same way: the beta 30-day fact outranks the alpha 90-day fact.</p>
+<p>A recall@3 dashboard would have reported a healthy restore. The agent would have answered three of the six shared-subject questions — and six of ten probes overall — with another team&rsquo;s value, confidently, with a citation. This is the silent-recall signature that makes restore drills worth running: retrieval quality metrics computed over the full store hide a scoping regression that is total from the caller&rsquo;s point of view.</p>
+<h2 id="scenario-d-what-this-runtime-cannot-test">Scenario D: what this runtime cannot test</h2>
+<p>Digest drift under an unchanged tag is a real failure mode — a re-pulled <code>:latest</code> can point at different weights. This runtime holds exactly one digest per tag (<code>nomic-embed-text:latest = 0a109f422b47</code>), so no second digest was available and the scenario is reported as not testable rather than simulated. If you need it covered, pull the old and new digests side by side and run the same probe set against each.</p>
+<h2 id="loud-failures-silent-losses-and-what-each-one-costs">Loud failures, silent losses, and what each one costs</h2>
+<table>
+	<thead>
+			<tr>
+					<th>Rebuild path</th>
+					<th>Observed behaviour</th>
+					<th>Recall@3</th>
+					<th>Top-1</th>
+					<th>Detectable by row count?</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>Same model, re-embedded from text</td>
+					<td>identical rankings</td>
+					<td>10/10</td>
+					<td>10/10</td>
+					<td>—</td>
+			</tr>
+			<tr>
+					<td>Text imported, no re-embed</td>
+					<td>20 rows, 0 vectors, no error</td>
+					<td>0/10</td>
+					<td>0/10</td>
+					<td>No</td>
+			</tr>
+			<tr>
+					<td>Other model into 768-dim table</td>
+					<td><code>ValueError: dimension mismatch</code></td>
+					<td>error</td>
+					<td>error</td>
+					<td>Yes (crashes)</td>
+			</tr>
+			<tr>
+					<td>Other model, table rebuilt at 384</td>
+					<td>correct rankings on this fixture</td>
+					<td>10/10</td>
+					<td>10/10</td>
+					<td>—</td>
+			</tr>
+			<tr>
+					<td>Same model, namespace dropped</td>
+					<td>right record in top 3, wrong tenant first</td>
+					<td>10/10</td>
+					<td>4/10</td>
+					<td>No</td>
+			</tr>
+	</tbody>
+</table>
+<p>Two of the three failure rows are invisible to every check except a query-level one. That is the argument for a drill rather than a backup-size assertion.</p>
+<h2 id="retrieval-defaults-can-change-under-you-without-a-rebuild">Retrieval defaults can change under you without a rebuild</h2>
+<p>Restores are not the only path to quiet degradation. Mem0&rsquo;s <a href="https://docs.mem0.ai/migration/oss-v2-to-v3.md">v2-to-v3 migration guide</a> lists changed defaults that map almost one-to-one onto this failure: <code>top_k</code> from 100 to 20, <code>threshold</code> from <code>None</code> to <code>0.1</code>, <code>rerank</code> from <code>True</code> to <code>False</code>, and entity IDs moving from top-level kwargs into a <code>filters</code> dict. The guide&rsquo;s own remedy is to pass the old values explicitly &ldquo;to restore&rdquo; previous behaviour. A version bump alone can therefore cut the candidate pool by 80% and start dropping low-scoring but correct records — again with no error.</p>
+<p>Portability is a defined migration path, not a file copy. Mem0&rsquo;s <a href="https://docs.mem0.ai/migration/oss-to-platform.md">OSS-to-Platform guide</a> ships a one-command import only when the source store is hosted Qdrant, and states that local Qdrant, pgvector and other stores need a custom script. Filtering also interacts with indexing: pgvector <a href="https://raw.githubusercontent.com/pgvector/pgvector/master/README.md">documents</a> that with approximate indexes the filter is applied after the index scan, so a selective namespace with default <code>hnsw.ef_search</code> of 40 may match only about 4 rows on average unless iterative scans are enabled. Losing the namespace column is worse than a selective filter, but both change what comes back first.</p>
+<h2 id="a-restore-drill-checklist">A restore-drill checklist</h2>
+<ol>
+<li><strong>Export text, ids and scoping metadata together.</strong> Namespace, tenant, user and validity window belong in the dump, not in application config. Scenario C is what happens when they are left behind.</li>
+<li><strong>Export the vector provenance, not just the vectors.</strong> Model tag, model digest and dimension per record. A tag alone is not an identity.</li>
+<li><strong>Assert the width after import.</strong> Count rows, count non-null vectors, and compare the observed dimension against the schema. <code>imported: 20</code> alone passes scenario A.</li>
+<li><strong>Re-embed with the same digest, then diff.</strong> Re-embedding from text reproduces baseline exactly when model and width match — so any difference is a real signal, not noise.</li>
+<li><strong>Score at least one query-level metric, both ways.</strong> Recall@k (is the right record anywhere in the list) and top-1 (is it the answer). Scenario C passes the first and fails the second.</li>
+<li><strong>Include namespace-discriminating probes.</strong> Probes whose twin exists in another namespace are the only ones that detect a dropped scoping column.</li>
+<li><strong>Record the run.</strong> Fixture, script, per-probe ranks and error strings, so the next rebuild is comparable to this one.</li>
+</ol>
+<h2 id="limits-of-this-drill">Limits of this drill</h2>
+<p>The fixture is 10 probes across 20 facts on one CPU runtime with exact scan; differences of one or two probes would be noise, which is why the two headline gaps here are 10/10 versus 0/10 and 10/10 versus 4/10. Approximate indexes, hybrid search, reranking and production-scale corpora are out of scope — a pgvector namespace regression with HNSW would need its own measurement, not an inference from this one. The 384-dim rebuild scoring 10/10 says the fixture is easy for both models, not that model swaps are safe in general. Scenario D was not testable on this runtime. Nothing here reports vendor recall or latency.</p>
+<p>What it does establish is narrower and more useful: for a store this shape, the rebuild paths that lose data are the ones that complete without an error, and a namespace column is the single field whose absence survives every row-count check while changing most of the answers.</p>
+<p>Rebuild the store, then ask it the ten questions you already know the answers to. If the first answer comes from the other workspace, the restore is not done.</p>
+]]></content:encoded></item></channel></rss>
