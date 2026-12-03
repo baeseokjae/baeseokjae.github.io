@@ -1,20 +1,28 @@
 ---
-title: "Ollama Tool Definitions Are Not Free: The Measured Prompt-Token Cost of Every Tool You Register"
-description: "On Ollama 0.20.3 with qwen3:0.6b a tools block adds about 58 fixed prompt tokens before the first definition and about 57 more per terse tool, against about 292 for a verbose one — so twelve terse tools spend 746 of a 4096-token default window before the user types. Eight measured cells, three identical repeats each, raw JSONL and the aggregation script published."
+title: 'Ollama Tools Use Prompt Tokens: Measure the Cost Before Adding More'
+description: On Ollama 0.20.3 with qwen3:0.6b a tools block adds about 58 fixed prompt tokens before the first definition and about 57 more per terse tool, against about 292 for a verbose one — so twelve terse tools spend 746 of a 4096-token default window before the user types. Eight measured cells, three identical repeats each, raw JSONL and the aggregation script published.
 date: 2026-11-12 00:00:00+00:00
-lastmod: 2026-11-12 06:52:00+00:00
+lastmod: '2026-12-03T09:12:58+00:00'
 draft: false
 schema: schema-ollama-tool-definition-prompt-token-cost-2026
 tags:
-  - Ollama
-  - tool calling
-  - prompt tokens
-  - prompt_eval_count
-  - context budget
-  - local LLM
-  - function calling
-  - agent tool registry
-  - token accounting
+- Ollama
+- tool calling
+- prompt tokens
+- prompt_eval_count
+- context budget
+- local LLM
+- function calling
+- agent tool registry
+- token accounting
+cover:
+  image: /images/ollama-tool-definition-prompt-token-cost-2026-presentation.png
+  alt: 'Conceptual checklist for tool-definition cost: Registered tools, then Definition verbosity, then Prompt-token budget. Measure the tool schema cost on your model and template.'
+  caption: Measure the tool schema cost on your model and template. Conceptual illustration; see article for evidence and limits.
+  relative: false
+  hidden: false
+images:
+- /images/ollama-tool-definition-prompt-token-cost-2026-presentation.png
 ---
 
 You register twelve tools on a local agent, send a six-word message, and `prompt_eval_count` comes back at 764 instead of 18. Nothing is wrong: the definitions you sent are part of the prompt, and on a 4k default context that registry has already spent 746 of your 4096 tokens before the conversation starts — and it re-pays that cost on every turn.
