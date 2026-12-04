@@ -1,37 +1,42 @@
 ---
 cover:
-  alt: RockB — AI tools and engineering guides
-  image: /images/og-default.png
+  image: /images/litellm-tool-call-id-translation-2026.png
+  alt: 'Conceptual tool-call identity check across a proxy: record the upstream ID, inspect translation, compare the result ID, and reject a broken pairing. It does not claim a new live-provider test.'
+  caption: Conceptual invariant · article fixtures exercise LiteLLM 1.106.5 code paths
   relative: false
-title: "LiteLLM Rewrites Your Tool Call IDs: Debugging Broken Multi-Turn Tool Loops Across Ollama, Gemini and Responses Bridges"
-date: 2026-10-28T16:00:00+00:00
+  hidden: false
+title: 'LiteLLM Tool Call IDs: Debugging Broken Multi-Turn Loops'
+date: 2026-10-28 16:00:00+00:00
+lastmod: 2026-12-04 00:00:00+00:00
 tags:
-  - "litellm tool call id"
-  - "ollama_chat tool_calls"
-  - "litellm proxy streaming"
-  - "tool_call_id mismatch"
-  - "litellm 1.106.5"
-  - "stream_chunk_builder"
-  - "gemini thought signature"
-  - "responses api tool call"
-  - "multi-turn tool loop"
-  - "llm proxy debugging"
-  - "openai compatible proxy"
-  - "agent tool call identity"
-description: "A litellm 1.106.5 probe with recorded upstream fixtures: ollama_chat/ drops assistant tool-call ids, streaming replaces the provider's id with a UUID, and a dict-shaped delta silently erases the call. Three reproducible failures, one case that did not reproduce, and a guard that keeps call identity stable."
+- litellm tool call id
+- ollama_chat tool_calls
+- litellm proxy streaming
+- tool_call_id mismatch
+- litellm 1.106.5
+- stream_chunk_builder
+- gemini thought signature
+- responses api tool call
+- multi-turn tool loop
+- llm proxy debugging
+- openai compatible proxy
+- agent tool call identity
+description: 'A litellm 1.106.5 probe with recorded upstream fixtures: ollama_chat/ drops assistant tool-call ids, streaming replaces the provider''s id with a UUID, and a dict-shaped delta silently erases the call. Three reproducible failures, one case that did not reproduce, and a guard that keeps call identity stable.'
 draft: false
-schema: "schema-litellm-tool-call-id-translation-2026"
+schema: schema-litellm-tool-call-id-translation-2026
+images:
+- /images/litellm-tool-call-id-translation-2026.png
 ---
 
 Your agent calls a tool through a LiteLLM proxy. Turn one returns a tool call, the tool runs, and turn two comes back with an empty tool result or a 400 from the provider. The model never saw a different question — it saw a conversation whose tool call and tool result no longer share an identifier. That single broken invariant produces a whole family of symptoms that look like model failures, and the code paths responsible sit in the proxy, not in the model.
 
-This article separates three failures that reproduce against the current release, one claim that did not reproduce in the harness used here, and one reported case that is kept at "reported, not verified". It ends with a guard you can put in front of the proxy so the next broken loop is detectable instead of mysterious.
+This article separates three failures that reproduce at litellm 1.106.5, the version the probe ran, one claim that did not reproduce in the harness used here, and one reported case that is kept at "reported, not verified". It ends with a guard you can put in front of the proxy so the next broken loop is detectable instead of mysterious.
 
 ## What was actually run, and what that is worth
 
 Every runtime observation below comes from feeding recorded upstream payloads into litellm's own code paths at version 1.106.5 — the release uploaded 2026-10-27 according to the [PyPI project metadata](https://pypi.org/pypi/litellm/1.106.5/json). The fixtures are ordinary JSON: an OpenAI-shaped chunk stream and two native Ollama chunks. They are handed to `CustomStreamWrapper`, `stream_chunk_builder()`, `OllamaChatConfig.transform_request()` and `OllamaChatCompletionResponseIterator.chunk_parser()`. No proxy process was started, no socket was opened, no provider was called, and no key was used.
 
-That design is deliberate: because the fixture *is* the upstream, any difference between the fixture and the emitted result is attributable to the proxy hop. It is a private local author verification, not a vendor measurement and not a published dataset — the probe script, fixtures and captured outputs live in the site repository's review evidence directory and are not offered as a reader download. The rest of the evidence is primary and public: the shipped source of the two releases, the open issue reports, and the [1.95.0 release metadata](https://pypi.org/pypi/litellm/1.95.0/json) that fixes the version named in the original bug report.
+That design is deliberate: because the fixture *is* the upstream, any difference between the fixture and the emitted result is attributable to the proxy hop. It is a private local author verification, not a vendor measurement and not a published dataset — the recorded result matrix lives at research/evidence/litellm-tool-call-id-translation-2026/probe/matrix.json in the site repository and is not offered as a reader download; the harness and input fixtures are not included. The rest of the evidence is primary and public: the shipped source of the two releases, the open issue reports, and the [1.95.0 release metadata](https://pypi.org/pypi/litellm/1.95.0/json) that fixes the version named in the original bug report.
 
 One scope correction matters before anything else. The topic was scoped to 1.95.0, released 2026-08-02. The id-destroying sites described below are unchanged in 1.106.5, so this is not a historical bug that a `pip install -U` has already closed.
 
@@ -41,7 +46,7 @@ One scope correction matters before anything else. The topic was scoped to 1.95.
 
 The request transform for the Ollama chat provider rebuilds every assistant `tool_calls` entry as a fresh `OllamaToolCall(function=OllamaToolCallFunction(name=..., arguments=...))` — a structure with no id field at all — while the tool-result message keeps its `tool_call_id` verbatim. The two sites are adjacent in the [shipped transformation module](https://github.com/BerriAI/litellm/blob/main/litellm/llms/ollama/chat/transformation.py): the rebuild discards the id, the passthrough keeps it.
 
-Fed a three-message conversation — user, assistant call `call_up_F1`, tool result `call_up_F1` — the transform returned an outgoing assistant message whose first tool call had no id, and a tool message whose `tool_call_id` was still `call_up_F1`. The provider is therefore asked to match a result to a call it was never told the name of. In practice that surfaces as empty tool output, or as a model that re-requests the same tool because it cannot see the answer. The open report [BerriAI/litellm#48457](https://github.com/BerriAI/litellm/issues/48457), created 2026-10-26, describes exactly this and notes that it reproduces through the Chat Completions, Responses and Anthropic Messages bridges, which is what makes it a proxy-layer problem rather than one bad integration.
+Fed a three-message conversation — user, assistant call `call_up_F1`, tool result `call_up_F1` — the transform returned an outgoing assistant message whose first tool call had no id, and a tool message whose `tool_call_id` was still `call_up_F1`. The provider is therefore asked to match a result to a call it was never told the name of. In practice that surfaces as empty tool output, or as a model that re-requests the same tool because it cannot see the answer. The report [BerriAI/litellm#48457](https://github.com/BerriAI/litellm/issues/48457), opened 2026-10-26 and closed 2026-10-30 as completed, describes exactly this and notes that it reproduces through the Chat Completions, Responses and Anthropic Messages bridges, which is what makes it a proxy-layer problem rather than one bad integration. The id-preserving rewrite is present in the 1.109.1 wheel, so this specific defect is fixed in a released version, while the probe below records the 1.106.5 behaviour it was run against.
 
 ### 2. Streaming replaces an id the provider actually sent with a UUID
 
@@ -109,6 +114,6 @@ Use it with two rules the probe justifies. Synthesise ids at the point of creati
 
 ## Before you upgrade or blame the model
 
-Check the version first. Both `ollama_chat/` id sites are unchanged between 1.95.0 and 1.106.5, so an upgrade alone does not close failures 1 and 2; the version is still worth pinning in any report you file. Then check the route: the passthrough streaming path and the standard wrapper path differ, and the difference decides whether failure 3 in this article is your failure too. Finally, if your architecture puts a gateway in front of several providers, the wire-format question and the routing question are separate decisions, and the [LLM gateway comparison](https://baeseokjae.github.io/posts/llm-gateway-comparison-2026/) covers the second while this article covers the first. If the hop is direct to Ollama with no proxy in between, the failure belongs to a different layer and the [Ollama API integration guide](https://baeseokjae.github.io/posts/ollama-api-local-llm-integration-developer-guide-2026/) is the closer reference.
+Check the version first. Both `ollama_chat/` id sites are unchanged between 1.95.0 and 1.106.5, so upgrading from 1.95.0 closes neither failure; the assistant-id site is fixed in 1.109.1, while the streaming UUID overwrite was still unguarded on `main` as read on 2026-12-03. The version is still worth pinning in any report you file. Then check the route: the passthrough streaming path and the standard wrapper path differ, and the difference decides whether failure 3 in this article is your failure too. Finally, if your architecture puts a gateway in front of several providers, the wire-format question and the routing question are separate decisions, and the [LLM gateway comparison](https://baeseokjae.github.io/posts/llm-gateway-comparison-2026/) covers the second while this article covers the first. If the hop is direct to Ollama with no proxy in between, the failure belongs to a different layer and the [Ollama API integration guide](https://baeseokjae.github.io/posts/ollama-api-local-llm-integration-developer-guide-2026/) is the closer reference.
 
-The narrow conclusion: at 1.106.5 a recorded upstream call with id `call_8uaqob2r` is re-emitted with a freshly generated UUID, an assistant call loses its id while its result keeps one, and a single-object delta erases the call without an error. Those are three testable statements, each with a fixture, a captured output and an open upstream report behind it — enough to stop blaming the model for a broken identifier.
+The narrow conclusion: at 1.106.5 a recorded upstream call with id `call_8uaqob2r` is re-emitted with a freshly generated UUID, an assistant call loses its id while its result keeps one, and a single-object delta erases the call without an error. Those are three testable statements, each with a fixture, a captured output and an upstream report behind it — enough to stop blaming the model for a broken identifier.
