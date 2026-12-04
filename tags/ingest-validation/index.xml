@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Ingest Validation on RockB</title><link>https://baeseokjae.github.io/tags/ingest-validation/</link><description>Recent content in Ingest Validation on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Thu, 03 Dec 2026 08:30:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/ingest-validation/index.xml" rel="self" type="application/rss+xml"/><item><title>Ollama's Empty-Input Embedding: Five Whitespace Variants, One Vector, and the 0.50 Floor It Can Slip Past</title><link>https://baeseokjae.github.io/posts/ollama-blank-chunk-embedding-2026/</link><pubDate>Thu, 03 Dec 2026 08:30:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/ollama-blank-chunk-embedding-2026/</guid><description>Ollama 0.20.3 returns HTTP 200 and one unit vector for an empty string, and five whitespace variants collapse to cosine 1.000. Measure where that vector sits before trusting a similarity floor: it is admitted on nomic-embed-text, and near-orthogonal on all-minilm.</description><content:encoded><![CDATA[<p>An ingest pipeline that splits markdown or extracted PDF text on blank lines will eventually hand its embedding call a chunk that contains nothing. The call succeeds. The response is well formed: HTTP 200, one vector, the model&rsquo;s full width, unit length. Nothing in the client&rsquo;s error handling fires, and a <code>len(vectors) == len(inputs)</code> assertion passes, because the server returned one vector per input exactly as promised.</p>
+<p>That is the whole problem. A failed chunk is easy to reason about; a chunk that embeds into a perfectly normal-looking vector is not. This article measures what Ollama actually returns for empty and whitespace-only input across three local embedders and both of its embedding endpoints, then measures where that vector lands relative to real prose, because that distance is what decides whether a similarity floor protects a store or quietly waves the blank through.</p>
+<p>Chunk-size tuning is a different lever. The earlier <a href="https://baeseokjae.github.io/posts/agent-memory-chunk-granularity-recall-2026/">chunk-granularity experiment</a> varies how much text each chunk holds and measures what that does to recall; this article holds the split rule fixed and varies only whether the resulting text is empty.</p>
+<p>The short answer: the response contract is uniform for the inputs tested — all five whitespace variants become the <em>same</em> point, at cosine 1.000 with every other blank — but the consequence is not. On <code>nomic-embed-text</code> the blank sits inside the ordinary fact-to-fact similarity range and a 0.50 floor admits it for most queries. On <code>all-minilm</code> it is near-orthogonal and the same floor rejects it. Treating the second observation as the general rule is how a store acquires a row that competes with every real memory.</p>
+<h2 id="what-the-api-documents-and-what-it-does-not">What the API documents, and what it does not</h2>
+<p>Ollama&rsquo;s embedding endpoint takes <code>model</code> and <code>input</code>, where <code>input</code> is &ldquo;one of string, array of string&rdquo; — &ldquo;Text or array of texts to generate embeddings for&rdquo; — and answers with <code>embeddings</code>, an array of vectors (<a href="https://docs.ollama.com/api/embed">Ollama embedding API reference</a>). The repository documentation describes batched requests the same way, including a mixed-modality batch of text, image and audio objects, and it documents <code>truncate</code> (default true) for inputs that exceed the context window (<a href="https://raw.githubusercontent.com/ollama/ollama/main/docs/api.md">ollama/docs/api.md</a>). Neither page places any constraint on empty strings, and neither mentions whitespace-only input at all.</p>
+<p>So an empty chunk is not an error case the documentation covers. It is an input that falls through the documented shape into whatever the model does with no tokens. The OpenAI-compatible surface adds a second path to the same models: pointed at <code>base_url=&quot;http://localhost:11434/v1/&quot;</code> with the placeholder key <code>ollama</code>, clients that speak the OpenAI API reach embeddings through <code>/v1/embeddings</code> (<a href="https://docs.ollama.com/api/openai-compatibility">Ollama OpenAI compatibility</a>). That page describes the surface as a supported subset, and says nothing specific about embedding error behaviour.</p>
+<h2 id="six-conditions-one-vector">Six conditions, one vector</h2>
+<p>A probe run on 2026-12-03 against Ollama 0.20.3 on a CPU-only host sent the same fixture to three locally installed embedders over both endpoints: five blank variants (<code>&quot;&quot;</code>, <code>&quot;   &quot;</code>, <code>&quot;\n&quot;</code>, <code>&quot;\t&quot;</code>, <code>&quot;  \n &quot;</code>) followed by twelve ordinary operational facts, seventeen inputs in one batch. The script, raw output and method note are published: <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/ollama-blank-chunk-embedding-2026/probe.py">probe.py</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/ollama-blank-chunk-embedding-2026/blank_probe_raw.json">blank_probe_raw.json</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/ollama-blank-chunk-embedding-2026/METHOD.md">METHOD.md</a>.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Condition</th>
+					<th>Dims</th>
+					<th>Vectors returned</th>
+					<th>Max cosine among blanks</th>
+					<th>Blank L2 norm</th>
+					<th>Empty batch <code>input: []</code></th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>nomic-embed-text / <code>/api/embed</code></td>
+					<td>768</td>
+					<td>17/17</td>
+					<td>1.000000</td>
+					<td>1.000000</td>
+					<td>200, 0 embeddings</td>
+			</tr>
+			<tr>
+					<td>nomic-embed-text / <code>/v1/embeddings</code></td>
+					<td>768</td>
+					<td>17/17</td>
+					<td>1.000000</td>
+					<td>1.000000</td>
+					<td>HTTP 400</td>
+			</tr>
+			<tr>
+					<td>snowflake-arctic-embed:33m / <code>/api/embed</code></td>
+					<td>384</td>
+					<td>17/17</td>
+					<td>1.000000</td>
+					<td>1.000000</td>
+					<td>200, 0 embeddings</td>
+			</tr>
+			<tr>
+					<td>snowflake-arctic-embed:33m / <code>/v1/embeddings</code></td>
+					<td>384</td>
+					<td>17/17</td>
+					<td>1.000000</td>
+					<td>1.000000</td>
+					<td>HTTP 400</td>
+			</tr>
+			<tr>
+					<td>all-minilm / <code>/api/embed</code></td>
+					<td>384</td>
+					<td>17/17</td>
+					<td>1.000000</td>
+					<td>1.000000</td>
+					<td>200, 0 embeddings</td>
+			</tr>
+			<tr>
+					<td>all-minilm / <code>/v1/embeddings</code></td>
+					<td>384</td>
+					<td>17/17</td>
+					<td>1.000000</td>
+					<td>1.000000</td>
+					<td>HTTP 400</td>
+			</tr>
+	</tbody>
+</table>
+<p>Three facts follow directly from that table and the raw record behind it. First, a single <code>input: [&quot;&quot;]</code> returns one unit-norm vector at the model&rsquo;s full width, so there is no null, no zero vector and no missing element to test for. Second, all five whitespace variants are the same point: pairwise cosine 1.000000 means |1 − cos| &lt; 5 × 10⁻⁷ given the six-decimal rounding in the record, so the variants tested here — empty string, spaces, newline, tab and a mixed sequence — land in one place; other Unicode whitespace was not measured. Because they are one point, they are one row that survives deduplication rather than many that might be noticed as volume. Third, positional alignment is preserved: an interleaved batch of <code>[fact, &quot;&quot;, fact, &quot;   &quot;, fact]</code> returned five vectors with the two blank slots again at cosine 1.0, and the seventeen-input batch returned seventeen vectors containing five blanks. A count assertion is therefore blind to exactly the input a validation step would want to catch.</p>
+<p>The one place the two endpoints disagree is the empty <em>batch</em>. <code>input: []</code> returns HTTP 200 with zero embeddings through <code>/api/embed</code>, but the OpenAI-compatible path raised HTTP 400 on all three models. That is a validation difference, not a vector difference: the measured 17-input batch, which contains five empty strings, succeeded 17/17 on both endpoints, so a batch with real inputs behaves identically on the two paths; the 400 is confined to an entirely empty list. It was observed once per model and is not characterised further here.</p>
+<h2 id="where-the-blank-actually-lands">Where the blank actually lands</h2>
+<p>Cosine to a blank tells you nothing on its own. The number that matters is the blank&rsquo;s cosine to ordinary facts relative to the distribution of fact-to-fact cosines in the same model, because that is the scale a relevance threshold is tuned against. The same probe measured both.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Embedder</th>
+					<th>Blank vs fact (min–max)</th>
+					<th>Fact vs fact (mean)</th>
+					<th>Verdict at a 0.50 floor</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>nomic-embed-text (768d)</td>
+					<td>0.482 – 0.546</td>
+					<td>0.498</td>
+					<td>Admitted: inside the fact-fact range</td>
+			</tr>
+			<tr>
+					<td>snowflake-arctic-embed:33m (384d)</td>
+					<td>0.562 – 0.630</td>
+					<td>0.712</td>
+					<td>Admitted: below fact-fact, above 0.50</td>
+			</tr>
+			<tr>
+					<td>all-minilm (384d)</td>
+					<td>−0.017 – 0.129</td>
+					<td>0.172</td>
+					<td>Rejected by a wide margin</td>
+			</tr>
+	</tbody>
+</table>
+<p>For <code>nomic-embed-text</code>, the blank&rsquo;s whole range brackets the mean similarity between two unrelated facts (0.498). A 0.50 cutoff tuned so that real facts pass will admit the blank for a meaningful share of queries, and it is not close enough to the boundary to be caught by nudging the threshold up or down. The earlier <a href="https://baeseokjae.github.io/posts/agent-memory-similarity-threshold-drops-constraints-2026/">similarity-threshold experiment</a> measures the same kind of cutoff against real constraint facts; here the row the cutoff fails to exclude is empty, and a floor tight enough to exclude it would also drop real facts that score in the same range. The 200-fact pilot recorded on 2026-11-25 puts numbers on that: with the five blanks stored as rows, the blank&rsquo;s median rank among 200 facts was 63 (min 43, max 80) across twenty paraphrase queries, it passed a 0.50 floor for 18 of 20 queries and a 0.45 floor for 20 of 20 — while recall@5 stayed at 20/20 with and without the blank rows and the blank never entered the top five. That combination is the honest shape of this failure: a retrieval-damage-free, ranking-invisible row that nevertheless qualifies as a match.</p>
+<p><code>snowflake-arctic-embed:33m</code> is the same story with more headroom: blank-to-fact similarity runs 0.562–0.630, comfortably above 0.50, but still well below the 0.712 mean between two facts, so the blank passes a floor without ever resembling the best answer. <code>all-minilm</code> is the counter-example that keeps the claim from becoming a general rule. There the blank sits at −0.017–0.129 against a fact-fact mean of 0.172; a 0.50 floor rejects it outright and the mechanism above simply does not apply.</p>
+<h2 id="deduplication-does-not-remove-the-row-it-elects-one">Deduplication does not remove the row, it elects one</h2>
+<p>A reasonable first instinct is that a store that deduplicates embeddings will clean this up. It will not. Duplicate detection over vectors either merges exact or near-duplicates by keeping one representative, or refuses the second insert; both outcomes leave exactly one blank row in place, because all five whitespace variants are the same point (cosine 1.000). The merge is working as designed: five inputs collapse to one vector, which is correct arithmetic and the opposite of what the store needs. What readers should take from this is arithmetic, not a store measurement — this probe did not run a database, so the merge behaviour is a consequence of the measured identity, and the row count after dedupe is one, not zero.</p>
+<p>The second instinct — &ldquo;the blank will be crowded out by real matches, so it does not matter&rdquo; — holds for ranking and fails for gating. Rank order is decided by the top of the list, and the pilot found no top-5 intrusion at all. But an &ldquo;any match&rdquo; gate asks a different question: did anything clear the floor? In the pilot, the blank cleared 0.50 for 18 of the 20 queries, so for those 18 a gate that only asks whether some row cleared the floor returns a match even though the blank is not the target. The pilot did not include queries whose answer is absent from the corpus, so how often such a gate would be satisfied when nothing relevant exists is untested; what it does establish is that on ordinary in-corpus queries the blank already clears the floor, and a downstream step that reads &ldquo;any row above 0.50&rdquo; as evidence of relevance cannot rely on that signal. That consequence is scoped by the table above: it holds where the blank clears the floor (nomic-embed-text, and by cosine geometry snowflake-arctic-embed:33m), and it does not hold for <code>all-minilm</code>, where the blank is far below any useful floor and an empty result set remains reachable.</p>
+<p>None of this is visible in logs. The request succeeded, the response had the documented shape, the vector count matched the input count, and the stored row has no field that says &ldquo;this chunk was whitespace&rdquo;. The only place the failure is legible is the input text — which is exactly what an ingest pipeline discards after embedding. The <a href="https://baeseokjae.github.io/posts/local-embedding-context-ceiling-2026/">context-ceiling experiment</a> covers the adjacent failure — input silently truncated at the model&rsquo;s context limit; there the text is cut, here it is empty, and in both cases the write looks successful.</p>
+<h2 id="the-guard-reject-empties-before-they-become-vectors">The guard: reject empties before they become vectors</h2>
+<p>The fix belongs in the client, at the point where chunk text becomes a request. A dozen lines cover the four failures this probe demonstrated: whitespace-only chunks reaching the API, count assertions that cannot see them, batch misalignment being assumed rather than checked, and the same blank being stored repeatedly under different whitespace.</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span><span style="color:#f92672">import</span> hashlib
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">def</span> <span style="color:#a6e22e">prepare</span>(chunks):
+</span></span><span style="display:flex;"><span>    kept, seen <span style="color:#f92672">=</span> [], set()
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">for</span> chunk <span style="color:#f92672">in</span> chunks:
+</span></span><span style="display:flex;"><span>        text <span style="color:#f92672">=</span> chunk<span style="color:#f92672">.</span>strip()                      <span style="color:#75715e"># 1. whitespace-only -&gt; &#34;&#34;</span>
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">if</span> <span style="color:#f92672">not</span> text:                              <span style="color:#75715e"># 2. skip instead of embedding</span>
+</span></span><span style="display:flex;"><span>            <span style="color:#66d9ef">continue</span>
+</span></span><span style="display:flex;"><span>        key <span style="color:#f92672">=</span> hashlib<span style="color:#f92672">.</span>sha256(<span style="color:#e6db74">&#34; &#34;</span><span style="color:#f92672">.</span>join(text<span style="color:#f92672">.</span>split())<span style="color:#f92672">.</span>encode())<span style="color:#f92672">.</span>hexdigest()
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">if</span> key <span style="color:#f92672">in</span> seen:                           <span style="color:#75715e"># 3. dedupe on normalized text</span>
+</span></span><span style="display:flex;"><span>            <span style="color:#66d9ef">continue</span>
+</span></span><span style="display:flex;"><span>        seen<span style="color:#f92672">.</span>add(key)
+</span></span><span style="display:flex;"><span>        kept<span style="color:#f92672">.</span>append((key, text))
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">return</span> kept
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">def</span> <span style="color:#a6e22e">embed_batch</span>(client, model, prepared):
+</span></span><span style="display:flex;"><span>    inputs <span style="color:#f92672">=</span> [text <span style="color:#66d9ef">for</span> _, text <span style="color:#f92672">in</span> prepared]
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">if</span> <span style="color:#f92672">not</span> inputs:
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">return</span> []                                 <span style="color:#75715e"># 4. never send an empty batch</span>
+</span></span><span style="display:flex;"><span>    vectors <span style="color:#f92672">=</span> client<span style="color:#f92672">.</span>embed(model<span style="color:#f92672">=</span>model, input<span style="color:#f92672">=</span>inputs)[<span style="color:#e6db74">&#34;embeddings&#34;</span>]
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">assert</span> len(vectors) <span style="color:#f92672">==</span> len(inputs), <span style="color:#e6db74">&#34;alignment lost&#34;</span>   <span style="color:#75715e"># 5. still assert</span>
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">return</span> [(key, vec) <span style="color:#66d9ef">for</span> (key, _), vec <span style="color:#f92672">in</span> zip(prepared, vectors)]
+</span></span></code></pre></div><p>Three details matter more than the line count. The emptiness test runs on <code>strip()</code>ped text, because <code>&quot;\n&quot;</code> and <code>&quot;  \n &quot;</code> are the variants a markdown splitter produces and a bare <code>if not chunk</code> will not catch them. The dedupe key is computed over normalized text rather than the vector, so a legitimate near-duplicate sentence is not silently dropped — the store keeps both, and only exact whitespace-equivalent text is skipped. And the length assertion stays, because it is still the cheapest way to catch a provider that changes its batching behaviour; it just cannot be the only check.</p>
+<p>If a store must keep a row for every source chunk (for traceability, say), the alternative to skipping is storing the chunk with no embedding and an explicit <code>embedded: false</code> flag, so retrieval queries never consider it. Storing a placeholder vector — zeros, or a copy of the chunk hash — is the option to avoid: a zero vector has undefined cosine similarity in many index implementations and a synthetic vector re-introduces the competition this whole exercise is about.</p>
+<h2 id="reproducing-the-measurement">Reproducing the measurement</h2>
+<p>The probe is standard-library Python against a local daemon, and the raw record is the exact JSON the article&rsquo;s tables were built from. With Ollama running and the three model tags pulled, <code>probe.py</code> reproduces six conditions and prints the counts, dimensions, blank-pair cosines, norms and blank-versus-fact ranges. The expected values are the ones in the two tables above; the fastest check is that every condition prints <code>17/17</code> and <code>1.000000</code> for the maximum pairwise cosine, and that <code>all-minilm</code> prints a negative minimum blank-versus-fact cosine while the other two print positive ranges near 0.5 and 0.6.</p>
+<p>Two honest limits on that recipe. The probe establishes the response contract and the cosine geometry with twelve facts; it does not reproduce the 200-fact ranking or the per-query admission counts, which come from the 2026-11-25 pilot and are labelled as reused rather than re-measured. And the run covers one Ollama build (0.20.3) on CPU with three small local embedders; a hosted embedding service, a frontier model, or a different Ollama release may return something else for an empty string, which is why the version is named everywhere the numbers appear.</p>
+<h2 id="what-would-change-the-conclusion">What would change the conclusion</h2>
+<p>If a future build rejects empty input with a 4xx, or returns a zero vector instead of a unit vector, the contract claim disappears and the guard becomes a nicety rather than a requirement. If a model places the blank near the corpus centroid — as <code>nomic-embed-text</code> and <code>snowflake-arctic-embed:33m</code> do relative to their own fact distributions — a floor tuned on real pairs will keep admitting it, and the dedupe argument still holds because there is only ever one such point. If a model places it near zero, as <code>all-minilm</code> does, the row is inert and the failure is confined to stores that accept every vector without a floor at all.</p>
+<p>What the evidence does not support is a claim that blank rows damage top-5 retrieval. The pilot found no such damage at 200 facts, and this article does not assert one. The damage measured here is narrower and easier to miss: a row that is indistinguishable from a real memory, that survives deduplication by design, and that can answer &ldquo;did anything match?&rdquo; with a truthful-sounding yes.</p>
+]]></content:encoded></item></channel></rss>
