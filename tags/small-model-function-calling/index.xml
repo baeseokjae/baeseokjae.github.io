@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Small Model Function Calling on RockB</title><link>https://baeseokjae.github.io/tags/small-model-function-calling/</link><description>Recent content in Small Model Function Calling on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Tue, 24 Nov 2026 13:10:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/small-model-function-calling/index.xml" rel="self" type="application/rss+xml"/><item><title>Ollama Q4 vs Q8 Tool Calls: Same Weights, No Measurable Difference at n=4</title><link>https://baeseokjae.github.io/posts/ollama-quant-level-tool-call-fidelity-2026/</link><pubDate>Tue, 24 Nov 2026 13:10:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/ollama-quant-level-tool-call-fidelity-2026/</guid><description>A CPU-only pilot on one 0.6B Ollama model: Q4_K_M and Q8_0 share identical chat templates and parameter hashes. Four tool-call cases, one repeat each: 2/4 vs 3/4 exact tool names with overlapping Wilson intervals. One model family, reduced n, no percentage claimed.</description><content:encoded><![CDATA[<p>Your agent starts failing quietly after you swap the planner model to a Q4 tag so it fits in RAM. No exception, no stack trace: the tool call the next step needed simply never arrives, and the run continues on a worse plan. You are left asking whether the quantization did this or whether the model was always this weak.</p>
+<p>This is a deliberately small pilot, not a benchmark. It holds the model family, chat template, tool schemas, sampler and host fixed and varies only the published quant tag, then scores the replies mechanically. At four cases per level it found no measurable fidelity difference between Q4_K_M and Q8_0 — which is not the same sentence as &ldquo;Q4 is safe&rdquo;, and the rest of this page is mostly about why that distinction matters.</p>
+<h2 id="what-a-quant-tag-actually-changes">What a quant tag actually changes</h2>
+<p>A quantized Ollama tag stores the same architecture at fewer bits per weight. The registry page for <a href="https://ollama.com/library/qwen3:0.6b">qwen3:0.6b</a> declares <code>parameters 752M</code> with <code>quantization Q4_K_M</code> under blob <code>7df6b6e09427</code>, and the <a href="https://ollama.com/library/qwen3/tags">tag endpoint</a> publishes <code>0.6b-q4_K_M</code>, <code>0.6b-q8_0</code> and <code>0.6b-fp16</code> for that same family. The <a href="https://ollama.com/library/qwen3:0.6b-q8_0">Q8 tag page</a> resolves to its own manifest, blob <code>f6358994266d</code>, 832 MB. Installed sizes on this host were 522 MB, 832 MB and 1.5 GB respectively.</p>
+<p>What a tag does not change, at least for the pair this article leans on, is the prompt format. <code>ollama show &lt;tag&gt; --template</code> piped to <code>sha256sum</code> and <code>ollama show &lt;tag&gt; --parameters</code> piped to <code>sha256sum</code> returned byte-identical values for Q4_K_M and Q8_0: template <code>ae370d884f108d16e7cc8fd5259ebc5773a0afa6e078b11f4ed7e39a27e0dfc4</code>, parameters <code>15cf2525c229ee6cbd3b95d9071229e47fef3f86f61a341d65c2e6a2b22f064c</code>. For that pair, weight precision is the only variable that moved.</p>
+<p>The F16 tag is a different case, and this article does not present it as the clean baseline it was originally assumed to be. It shares the template hash but its parameter blob hashes to <code>8c53b93185037416fb3079ff82f78f95653a59cafdaaec24eb7dc08e398ecf8a</code>, so its runtime parameters differed in some way that was never captured before the tag was removed from this host. Read the F16 row below as a confounded arm, not as &ldquo;the same configuration with less compression&rdquo;. An earlier draft of this work claimed all three parameter hashes matched; the raw control record shows they do not, and the correction is recorded rather than quietly patched.</p>
+<h2 id="why-perplexity-numbers-do-not-settle-it">Why perplexity numbers do not settle it</h2>
+<p><a href="https://github.com/ggml-org/llama.cpp/blob/master/tools/quantize/README.md">llama.cpp&rsquo;s quantization notes</a> state plainly that quantization &ldquo;may introduce some accuracy loss which is usually measured in Perplexity (ppl) and/or Kullback-Leibler Divergence (kld)&rdquo;. <a href="https://arxiv.org/abs/2305.14314">QLoRA</a> reports 4-bit finetuning that preserves &ldquo;full 16-bit finetuning task performance&rdquo; on its benchmarks. Both statements are about text likelihood or training-time task scores. Neither tells you whether a 4-bit model emits <code>25</code> instead of <code>&quot;25&quot;</code> inside a JSON argument, or drops the call entirely. A model can lose a little probability mass on ordinary prose and still produce a schema-valid call, and it can keep its perplexity while mangling an enum.</p>
+<p>Tool calling is an API surface you can score without a judge model. <a href="https://docs.ollama.com/capabilities/tool-calling">Ollama&rsquo;s tool-calling documentation</a> puts the schemas in the request <code>tools</code> array and the result in <code>tool_calls[].function.name</code> plus <code>function.arguments</code>, with the tool output returned as a <code>role: tool</code> message. The <a href="https://github.com/ollama/ollama/blob/main/docs/api.md">API reference</a> documents the request knobs used here — <code>tools</code>, <code>temperature</code>, <code>seed</code>, <code>num_ctx</code>, <code>num_predict</code> — and the <code>prompt_eval_count</code> / <code>eval_count</code> statistics returned with each reply.</p>
+<h2 id="the-pilot">The pilot</h2>
+<p>One host: 2 vCPU, 11 GB RAM, no GPU, Ollama 0.20.3. One model family at three published quant levels. Fixed sampler settings: temperature 0, seed 42, num_ctx 4096, num_predict 256, thinking disabled (the <a href="https://huggingface.co/Qwen/Qwen3-0.6B">Qwen3-0.6B model card</a> documents the thinking and non-thinking switch; this run used the non-thinking path), <code>stream: false</code>. Requests were issued sequentially, so no two levels shared a batch.</p>
+<p>The fixture is four single-purpose tools with a prompt per tool:</p>
+<ul>
+<li><code>get_weather</code> — a required string plus a two-value enum for the unit.</li>
+<li><code>set_alarm</code> — <code>minutes</code> must be an integer; the string <code>&quot;25&quot;</code> is a failure, not a pass.</li>
+<li><code>create_ticket</code> — a nested reporter object and an array of label objects.</li>
+<li><code>abstain_no_tool</code> — three irrelevant tools offered, where the correct answer is no call at all.</li>
+</ul>
+<p>Scoring is mechanical and unforgiving: exact <code>function.name</code>, every expected argument present with equal value and equal JSON type, and for the abstain case zero <code>tool_calls</code>. Counts are reported out of n with Wilson 95% intervals. The matrix as specified was 12 cases × 3 levels × 2 repeats; what actually ran on 2026-11-11 was 4 cases × 3 levels × 1 repeat, 12 requests in total.</p>
+<h2 id="what-the-pilot-found">What the pilot found</h2>
+<table>
+	<thead>
+			<tr>
+					<th>Level</th>
+					<th>Installed size</th>
+					<th>JSON parse</th>
+					<th>Exact tool name</th>
+					<th>Typed arguments</th>
+					<th>Abstain case</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>Q4_K_M (<code>qwen3:0.6b</code>)</td>
+					<td>522 MB</td>
+					<td>3/4</td>
+					<td>2/4 · [0.15, 0.85]</td>
+					<td>2/4 · [0.15, 0.85]</td>
+					<td>1/1</td>
+			</tr>
+			<tr>
+					<td>Q8_0 (<code>qwen3:0.6b-q8_0</code>)</td>
+					<td>832 MB</td>
+					<td>4/4</td>
+					<td>3/4 · [0.30, 0.95]</td>
+					<td>3/4 · [0.30, 0.95]</td>
+					<td>1/1</td>
+			</tr>
+			<tr>
+					<td>F16, confounded (<code>qwen3:0.6b-fp16</code>)</td>
+					<td>1.5 GB</td>
+					<td>4/4</td>
+					<td>3/4 · [0.30, 0.95]</td>
+					<td>3/4 · [0.30, 0.95]</td>
+					<td>1/1</td>
+			</tr>
+	</tbody>
+</table>
+<p>Per case, the picture is narrower than the totals suggest. The enum case, the nested-object-plus-array case and the abstain case passed at all three levels. The integer case failed only on Q4_K_M — and not by sending <code>&quot;25&quot;</code>. That reply contained no <code>tool_calls</code> array and no content at all: an empty turn, which is the failure mode a harness sees as &ldquo;the model said nothing&rdquo;, not as invalid JSON. Q8_0 and F16 both returned <code>{&quot;minutes&quot;: 25}</code>.</p>
+<p>So the measured gap between the two cleanly comparable arms is one case out of four. Q4_K_M scored 2/4 on exact tool names with an interval of [0.15, 0.85]; Q8_0 scored 3/4 with [0.30, 0.95]. Those intervals overlap across almost their entire range, and the difference is smaller than the two-case threshold that would let this fixture say anything. The honest verdict at this sample size: no measured fidelity difference between Q4_K_M and Q8_0 on these four cases, and no ranking of the two levels is supported.</p>
+<h2 id="the-limits-you-should-apply-before-quoting-this">The limits you should apply before quoting this</h2>
+<p>Eight of the twelve planned cases never ran, and the second repeat never ran, so each case has exactly one observation at each level and there is no within-cell variance to report. A single extra success or failure moves a level by a quarter of its range.</p>
+<p>One family, one size: 0.6B. Nothing here licenses a claim about 7B or 30B models, where a larger parameter count may absorb quantization noise differently in either direction. Other quant types (<code>Q4_0</code>, <code>Q5_K_M</code>, <code>IQ4_XS</code>, i-matrix quants), other runtimes, thinking mode and other sampler settings are all untested.</p>
+<p>No perplexity or KLD measurement was taken, so this work says nothing about how much text quality Q4 lost. The only thing measured is whether a call arrived, with the right name, with the right argument types.</p>
+<p>The tags are also no longer local. <code>ollama show qwen3:0.6b-q8_0</code> and <code>ollama show qwen3:0.6b-fp16</code> both return <code>model not found</code> on this host as of 2026-11-24, while the registry still serves both tags. The 2026-11-11 records stand as a historical measurement; replaying them means pulling roughly 2.3 GB again.</p>
+<h2 id="if-you-are-deciding-whether-to-pay-for-q8">If you are deciding whether to pay for Q8</h2>
+<p>Three rules that this pilot actually supports, and one that it does not.</p>
+<p><strong>Rule out the cheaper causes first.</strong> Malformed arguments with intact intent usually come from transport or parser layers, not from weight precision. If your calls arrive with mangled JSON or truncated streams, start with <a href="https://baeseokjae.github.io/posts/ollama-tool-call-history-corruption-2026/">tool-call history corruption in Ollama</a> and the sibling piece on <a href="https://baeseokjae.github.io/posts/vllm-streaming-tool-call-parser-corruption-2026/">streaming parser corruption in vLLM</a> before you spend RAM on a higher quant.</p>
+<p><strong>If your failures are type-level, this pilot gives you no evidence that Q8 fixes them.</strong> The one failure it found at Q4 was a missing call, not a wrong type, and Q8 moved exactly one case. Paying for Q8 on the planner is a reasonable bet on a larger model, not a conclusion from these four cases.</p>
+<p><strong>Check what the tag actually contains before you compare anything.</strong> If you want to know whether a tag is really 4-bit and how many bytes you are paying for, <a href="https://baeseokjae.github.io/posts/ollama-tag-quant-bits-per-weight-audit-2026/">reading an Ollama manifest&rsquo;s quantization</a> is the prerequisite step; the quant level is only meaningful once the file behind the tag is identified. And if you are still choosing the model itself, <a href="https://baeseokjae.github.io/posts/best-ollama-models-coding-2026/">the local coding model comparison</a> covers choice, while this page covers what the quant tag does to the choice you already made.</p>
+<p><strong>Do not read a four-case pilot as a safety certificate.</strong> The correct summary of this run is &ldquo;no difference detected at n=4&rdquo;, which is what you say when your instrument is too coarse to see the effect. A 20-case-per-level fixture on your own tool schemas is the smallest thing that could distinguish a real two-case penalty from noise.</p>
+<h2 id="reproduce-or-audit-it">Reproduce or audit it</h2>
+<p>Every artifact behind the table is first-party and published with the article, under <a href="https://github.com/baeseokjae/baeseokjae.github.io/tree/main/research/evidence/ollama-quant-level-tool-call-fidelity-2026"><code>research/evidence/ollama-quant-level-tool-call-fidelity-2026/</code></a>:</p>
+<ul>
+<li><a href="https://github.com/baeseokjae/baeseokjae.github.io/blob/main/research/evidence/ollama-quant-level-tool-call-fidelity-2026/quant_toolcall_pilot.py"><code>quant_toolcall_pilot.py</code></a> — the harness; posts to <code>/api/chat</code> with <code>tools</code>, writes one JSONL record per request, honours a <code>PILOT_HARD_STOP</code> epoch cutoff so a deadline leaves completed records on disk.</li>
+<li><a href="https://github.com/baeseokjae/baeseokjae.github.io/blob/main/research/evidence/ollama-quant-level-tool-call-fidelity-2026/fixture_pilot.json"><code>fixture_pilot.json</code></a> — the four cases, prompts, tool schemas and expected calls.</li>
+<li><a href="https://github.com/baeseokjae/baeseokjae.github.io/blob/main/research/evidence/ollama-quant-level-tool-call-fidelity-2026/pilot_raw.jsonl"><code>pilot_raw.jsonl</code></a> — the twelve raw responses, including the empty turn.</li>
+<li><a href="https://github.com/baeseokjae/baeseokjae.github.io/blob/main/research/evidence/ollama-quant-level-tool-call-fidelity-2026/score_pilot.py"><code>score_pilot.py</code></a> — the scorer, including the Wilson interval calculation.</li>
+<li><a href="https://github.com/baeseokjae/baeseokjae.github.io/blob/main/research/evidence/ollama-quant-level-tool-call-fidelity-2026/pilot_summary.json"><code>pilot_summary.json</code></a> and <a href="https://github.com/baeseokjae/baeseokjae.github.io/blob/main/research/evidence/ollama-quant-level-tool-call-fidelity-2026/control_check.txt"><code>control_check.txt</code></a> — the scored counts and the template/parameter hashes quoted above.</li>
+</ul>
+<p>To rerun it on CPU only, pull the two missing arms (<code>ollama pull qwen3:0.6b-q8_0</code>, <code>ollama pull qwen3:0.6b-fp16</code>), run <code>python3 quant_toolcall_pilot.py</code>, then <code>python3 score_pilot.py</code>. At the measured mean of 21.61 s per request and a maximum of 41.99 s on this 2-vCPU host, twelve requests take roughly four to eight minutes; scaling the fixture is a matter of adding cases, not of buying hardware. The scripts contain absolute workspace paths and post to the default loopback endpoint <code>http://127.0.0.1:11434</code>, both documented in the <a href="https://github.com/baeseokjae/baeseokjae.github.io/blob/main/research/evidence/ollama-quant-level-tool-call-fidelity-2026/PRIVACY_REVIEW.md">privacy review</a> rather than silently rewritten after the fact.</p>
+<p>Dates are worth separating. The measurements above are from 2026-11-11 UTC. The registry pages cited here were re-read live on 2026-11-24 between 13:05:48Z and 13:09:43Z, and the local &ldquo;model not found&rdquo; state was re-checked in the same window; the article&rsquo;s publication date is 2026-11-24. All inference ran locally, so no API spend was incurred, and any monetary cost of the host itself is outside what this measurement can attribute.</p>
+]]></content:encoded></item></channel></rss>
