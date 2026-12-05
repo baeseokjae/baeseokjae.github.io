@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Agent Infrastructure Debugging on RockB</title><link>https://baeseokjae.github.io/tags/agent-infrastructure-debugging/</link><description>Recent content in Agent Infrastructure Debugging on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Fri, 04 Dec 2026 08:05:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/agent-infrastructure-debugging/index.xml" rel="self" type="application/rss+xml"/><item><title>Your Tool Timeout Killed the Shell, Not the Job</title><link>https://baeseokjae.github.io/posts/agent-tool-timeout-orphan-process-2026/</link><pubDate>Fri, 04 Dec 2026 08:05:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-tool-timeout-orphan-process-2026/</guid><description>A 25-trial Linux fixture: subprocess.run and Node execSync wrappers killed the process they started — a launcher or a shell — but left the tool&amp;#39;s own server child holding the port, the retry failed with EADDRINUSE, and a process-group wrapper returned zero survivors.</description><content:encoded><![CDATA[<p>An agent harness runs a tool command — a test suite, a dev server, a migration — inside <code>subprocess.run(..., timeout=1.2)</code> or Node&rsquo;s <code>execSync(cmd, {timeout: 1200})</code>. The deadline fires, the wrapper kills the process it started, and the tool result comes back as a timeout. The agent marks the step failed, releases its lock, and retries. On the retry the port is still bound, the lock file is still held, or the migration writes a second time, and the trace shows a timeout followed by an unrelated error.</p>
+<p>The log proves the deadline fired. It does not prove the work stopped. That gap — between &ldquo;the command I started exited&rdquo; and &ldquo;the process tree is gone&rdquo; — is what this article measures. A fixture with a launcher and a listening child ran under five wrapper shapes a real harness emits, five trials each, 25 trials in total on one Linux host. Three shapes left a live descendant holding the port in every trial. Two left none. The difference is not the timeout value; it is whether the signal is delivered to a process or to a process group.</p>
+<h2 id="what-the-timeout-contract-actually-promises">What the timeout contract actually promises</h2>
+<p>Python&rsquo;s <code>subprocess.run</code> documents that on timeout &ldquo;the child process will be killed and waited for&rdquo; — <code>subprocess.rst</code> in CPython 3.12 (<a href="https://raw.githubusercontent.com/python/cpython/3.12/Doc/library/subprocess.rst)">https://raw.githubusercontent.com/python/cpython/3.12/Doc/library/subprocess.rst)</a>, also published at <a href="https://docs.python.org/3/library/subprocess.html">https://docs.python.org/3/library/subprocess.html</a>. The scope is the direct child. The same page gives the other contract for a <code>Popen</code> you own: &ldquo;The child process is not killed if the timeout expires, so in order to cleanup properly a well-behaved application should kill the child process and finish communication.&rdquo; Node&rsquo;s <code>child_process</code> documentation has the same shape: with <code>timeout</code> set, the parent &ldquo;will send the signal identified by the <code>killSignal</code> property (the default is <code>'SIGTERM'</code>)&rdquo; to the child process (<a href="https://raw.githubusercontent.com/nodejs/node/v24.12.0/doc/api/child_process.md">https://raw.githubusercontent.com/nodejs/node/v24.12.0/doc/api/child_process.md</a>, published at <a href="https://nodejs.org/api/child_process.html)">https://nodejs.org/api/child_process.html)</a>. None of these documents promises anything about grandchildren.</p>
+<p>GNU <code>timeout</code> is the exception, and its manual explains why. By default it puts the managed command in a separate background program group, so the signal reaches the group. With <code>--foreground</code> it does not create that group, and &ldquo;any children of command will not be timed out&rdquo; (<a href="https://raw.githubusercontent.com/coreutils/coreutils/v9.4/doc/coreutils.texi">https://raw.githubusercontent.com/coreutils/coreutils/v9.4/doc/coreutils.texi</a>, published at <a href="https://www.gnu.org/software/coreutils/manual/html_node/timeout-invocation.html)">https://www.gnu.org/software/coreutils/manual/html_node/timeout-invocation.html)</a>. That sentence is the whole problem in one line: group creation is what buys descendant coverage, and a wrapper that signals one PID has not created anything.</p>
+<p>So the question for a harness is not &ldquo;did I set a timeout&rdquo;. It is &ldquo;is the process I timed out the one that holds the resource&rdquo;.</p>
+<h2 id="fixture-a-launcher-that-outlives-its-own-timeout">Fixture: a launcher that outlives its own timeout</h2>
+<p><code>spawn_tree.py</code> stands in for a tool command with a tree. The launcher process spawns a <code>server</code> child with <code>subprocess.Popen</code> — so the server is the launcher&rsquo;s own child — which binds 127.0.0.1 on a freshly allocated port, listens, and appends a heartbeat line every 100 ms; the launcher then waits on the child. That last detail is the point: the child is still the launcher&rsquo;s child, yet killing the launcher&rsquo;s PID does not stop it. The signal reaches only the launcher; the kernel does not forward it to children, and the child keeps its own listening socket. Ports, PIDs and heartbeat files were recorded per trial.</p>
+<p><code>run_matrix.py</code> ran the same fixture under five shapes an agent harness actually emits, five trials each, one fresh port per trial:</p>
+<ul>
+<li><code>python_list</code> — <code>subprocess.run([launcher], timeout=1.2)</code></li>
+<li><code>python_shell</code> — <code>subprocess.run(command_string, shell=True, timeout=1.2)</code></li>
+<li><code>node_execsync</code> — Node <code>child_process.execSync(cmd, {timeout: 1200})</code></li>
+<li><code>gnu_timeout</code> — <code>timeout 1.2s &lt;launcher&gt;</code></li>
+<li><code>killpg</code> — <code>Popen(..., start_new_session=True)</code>, then SIGTERM to the group, a 0.3 s bounded wait, SIGKILL to the group</li>
+</ul>
+<p>After each wrapper returned, the matrix sampled at +0.8 s: <code>kill(pid, 0)</code> plus the <code>/proc/&lt;pid&gt;/stat</code> state, so a zombie counts as not alive; <code>connect_ex</code> against the declared port; and the heartbeat line count at +0.8 s versus +1.3 s, so a socket that lingered without writing would not count as a working process.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Wrapper shape</th>
+					<th>Trials</th>
+					<th>Launcher alive at +0.8 s</th>
+					<th>Descendant alive</th>
+					<th>Port accepting</th>
+					<th>Heartbeat advancing</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>python_list</code></td>
+					<td>5</td>
+					<td>0</td>
+					<td>5</td>
+					<td>5</td>
+					<td>5</td>
+			</tr>
+			<tr>
+					<td><code>python_shell</code></td>
+					<td>5</td>
+					<td>5</td>
+					<td>5</td>
+					<td>5</td>
+					<td>5</td>
+			</tr>
+			<tr>
+					<td><code>node_execsync</code></td>
+					<td>5</td>
+					<td>5</td>
+					<td>5</td>
+					<td>5</td>
+					<td>5</td>
+			</tr>
+			<tr>
+					<td><code>gnu_timeout</code></td>
+					<td>5</td>
+					<td>0</td>
+					<td>0</td>
+					<td>0</td>
+					<td>0</td>
+			</tr>
+			<tr>
+					<td><code>killpg</code></td>
+					<td>5</td>
+					<td>0</td>
+					<td>0</td>
+					<td>0</td>
+					<td>0</td>
+			</tr>
+	</tbody>
+</table>
+<p>The split was identical in every trial, not an occasional race. In <code>python_list</code> the wrapper killed the launcher and the descendant survived. In <code>python_shell</code> and <code>node_execsync</code> the wrapper killed the intermediate shell and both the Python launcher and the server child survived, which is why the launcher column reads 5: the process the harness actually started was still running too. The heartbeat kept advancing across the 0.5 s window, 20 lines to 25, so the survivor was not a closed socket waiting to be reaped.</p>
+<p><code>gnu_timeout</code> is the negative control that makes the rest meaningful. Same fixture, same 1.2 s deadline, same host: zero survivors in 5 of 5 trials, port closed, heartbeat stopped. If coreutils <code>timeout</code> had orphaned here, the fixture or the measurement would be wrong. It did not, which localises the defect to the wrappers that signal a PID instead of a group.</p>
+<h2 id="the-retry-that-inherits-the-orphan">The retry that inherits the orphan</h2>
+<p>After a <code>python_list</code> timeout left its descendant listening, the same command was launched again on the same port. The retry failed to bind: <code>OSError: [Errno 98] Address already in use</code>, return code 98, and it never served. During that failed retry the orphan wrote seven more heartbeat lines, 20 to 27. The first attempt had not stopped; the second could not start; the harness saw two failures and neither of them named the cause.</p>
+<p>This probe is one trial on one host, and the collision depends on the retry choosing the same port. A tool that binds a fresh ephemeral port per attempt, or sets <code>SO_REUSEPORT</code>, would not reproduce <code>EADDRINUSE</code>. A migration, a lock file, or a queue consumer would collide on a different resource with the same logic. What generalises is the ordering, not the error code.</p>
+<h2 id="a-wrapper-that-makes-timed-out-mean-stopped">A wrapper that makes &ldquo;timed out&rdquo; mean stopped</h2>
+<p><code>run_tool_with_tree_cleanup.py</code> closes the gap by never letting the two verdicts diverge. It starts the tool as its own session leader, so the tool is the leader of a process group that includes everything it forks, and <code>os.killpg</code> — which sends the signal &ldquo;to the process group pgid&rdquo; (<a href="https://raw.githubusercontent.com/python/cpython/3.12/Doc/library/os.rst">https://raw.githubusercontent.com/python/cpython/3.12/Doc/library/os.rst</a>) — then reaches the tree rather than one PID:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span>proc <span style="color:#f92672">=</span> subprocess<span style="color:#f92672">.</span>Popen(argv, start_new_session<span style="color:#f92672">=</span><span style="color:#66d9ef">True</span>)
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">try</span>:
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">return</span> {<span style="color:#e6db74">&#34;returncode&#34;</span>: proc<span style="color:#f92672">.</span>wait(timeout<span style="color:#f92672">=</span>timeout), <span style="color:#e6db74">&#34;timed_out&#34;</span>: <span style="color:#66d9ef">False</span>, <span style="color:#e6db74">&#34;survivors&#34;</span>: []}
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">except</span> subprocess<span style="color:#f92672">.</span>TimeoutExpired:
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">pass</span>
+</span></span><span style="display:flex;"><span>pgid <span style="color:#f92672">=</span> proc<span style="color:#f92672">.</span>pid                      <span style="color:#75715e"># start_new_session makes it the group leader</span>
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">for</span> sig, budget <span style="color:#f92672">in</span> ((signal<span style="color:#f92672">.</span>SIGTERM, grace), (signal<span style="color:#f92672">.</span>SIGKILL, <span style="color:#ae81ff">1.0</span>)):
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">try</span>:
+</span></span><span style="display:flex;"><span>        os<span style="color:#f92672">.</span>killpg(pgid, sig)         <span style="color:#75715e"># the group, not one PID</span>
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">except</span> <span style="color:#a6e22e">ProcessLookupError</span>:
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">break</span>
+</span></span><span style="display:flex;"><span>    <span style="color:#f92672">...</span>                              <span style="color:#75715e"># bounded wait, then escalates</span>
+</span></span><span style="display:flex;"><span>survivors <span style="color:#f92672">=</span> [pid <span style="color:#66d9ef">for</span> pid <span style="color:#f92672">in</span> _group_members(pgid) <span style="color:#66d9ef">if</span> _alive(pid)]
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">return</span> {<span style="color:#e6db74">&#34;returncode&#34;</span>: proc<span style="color:#f92672">.</span>returncode, <span style="color:#e6db74">&#34;timed_out&#34;</span>: <span style="color:#66d9ef">True</span>, <span style="color:#e6db74">&#34;survivors&#34;</span>: survivors}
+</span></span></code></pre></div><p>The returned dict carries <code>survivors</code>, so a caller cannot read <code>timed_out: true</code> without also seeing whether anything outlived the kill. <code>_group_members</code> scans <code>/proc/*/stat</code> for the group id and <code>_alive</code> treats zombies as dead, so a reaped-but-unwaited child does not look like a leak. The caller&rsquo;s obligation is to check that list and the declared port before it retries.</p>
+<p>The control run (<code>test_wrapper.py</code>, same fixture) returned <code>{&quot;returncode&quot;: -15, &quot;timed_out&quot;: true, &quot;survivors&quot;: []}</code>, with the port refusing connections afterwards and the heartbeat frozen at 13 lines. That is one control run, not a production harness test: it shows the wrapper&rsquo;s accounting is consistent on this fixture, not that it is fast or complete under a large tree.</p>
+<p>The caveat matters for real tools. A descendant that calls <code>setsid()</code> or double-forks leaves the process group, and <code>killpg</code> will not reach it. Where a tool may daemonise — package managers, some language servers, anything that &ldquo;starts a service&rdquo; — the coverage boundary is a cgroup, a systemd scope, or a child subreaper, not a process group.</p>
+<h2 id="what-this-measurement-does-not-show">What this measurement does not show</h2>
+<p>One host: Linux 6.17 on aarch64, Python 3.12.3, Node v24.21.0, GNU coreutils 9.4. The Node documentation was read from the v24.12.0 tag, the same major line as the runtime, not a byte-identical snapshot. The descendant is a synthetic listening server with a heartbeat, not a real test runner or migration; a tool that forks more, or daemonises, has a different tree shape. Five trials per shape show a stable split on this fixture, not a failure rate for any particular harness. Windows and macOS signal semantics — no process groups, <code>taskkill /T</code>, Job objects — were not tested and are out of scope. And none of this says a timeout wrapper is the only gap: a killed process whose write already reached the database still needs an idempotency key, which is a different layer.</p>
+<h2 id="a-pre-retry-check">A pre-retry check</h2>
+<ol>
+<li>Start tool commands as their own session or process group, and keep the group id. A wrapper that cannot name the group cannot signal it.</li>
+<li>After a timeout, verify the tree before trusting the result: scan the group for live members, and probe the resource the tool declares (port, lock file, temp dir) rather than the process it launched.</li>
+<li>Treat &ldquo;timed out&rdquo; as &ldquo;outcome unknown&rdquo; until both checks pass. The tool result is a report about the launcher, not about the work.</li>
+<li>If a retry has to run while the old tree might live, give it a different resource and an idempotency key; do not let it inherit the orphan&rsquo;s port. The retry decision itself is covered in <a href="https://baeseokjae.github.io/posts/agent-tool-retry-duplicate-side-effects-2026/">agent-tool-retry-duplicate-side-effects-2026</a>, and the durable-journal ordering that survives a restart is in <a href="https://baeseokjae.github.io/posts/agent-crash-restart-step-replay-2026/">agent-crash-restart-step-replay-2026</a>.</li>
+<li>Log the survivor list. &ldquo;Timed out, 0 survivors&rdquo; and &ldquo;timed out, 2 survivors, port 54169&rdquo; are different incidents, and only one of them is safe to retry.</li>
+</ol>
+<p>Related measurements on this site: <a href="https://baeseokjae.github.io/posts/mcp-stdio-transport-lifecycle-2026/">mcp-stdio-transport-lifecycle-2026</a> covers a server that will not exit after stdin closes — the shutdown boundary this piece assumes; <a href="https://baeseokjae.github.io/posts/local-agent-turn-time-budget-2026/">local-agent-turn-time-budget-2026</a> sets the budget that fires the timeout; <a href="https://baeseokjae.github.io/posts/agent-tool-result-truncation-loss-2026/">agent-tool-result-truncation-loss-2026</a> is a different silent-loss channel at the same tool boundary.</p>
+<h2 id="evidence">Evidence</h2>
+<p>The fixture, the driver, the 25-row matrix, its JSON record of the retry probe and the cleanup wrapper are published with this article:</p>
+<ul>
+<li><code>spawn_tree.py</code> — <a href="https://github.com/baeseokjae/baeseokjae.github.io/blob/main/research/evidence/agent-tool-timeout-orphan-process-2026/spawn_tree.py">https://github.com/baeseokjae/baeseokjae.github.io/blob/main/research/evidence/agent-tool-timeout-orphan-process-2026/spawn_tree.py</a></li>
+<li><code>run_matrix.py</code> — <a href="https://github.com/baeseokjae/baeseokjae.github.io/blob/main/research/evidence/agent-tool-timeout-orphan-process-2026/run_matrix.py">https://github.com/baeseokjae/baeseokjae.github.io/blob/main/research/evidence/agent-tool-timeout-orphan-process-2026/run_matrix.py</a></li>
+<li><code>matrix.csv</code> — <a href="https://github.com/baeseokjae/baeseokjae.github.io/blob/main/research/evidence/agent-tool-timeout-orphan-process-2026/matrix.csv">https://github.com/baeseokjae/baeseokjae.github.io/blob/main/research/evidence/agent-tool-timeout-orphan-process-2026/matrix.csv</a></li>
+<li><code>matrix.json</code> — <a href="https://github.com/baeseokjae/baeseokjae.github.io/blob/main/research/evidence/agent-tool-timeout-orphan-process-2026/matrix.json">https://github.com/baeseokjae/baeseokjae.github.io/blob/main/research/evidence/agent-tool-timeout-orphan-process-2026/matrix.json</a></li>
+<li><code>method.md</code> — <a href="https://github.com/baeseokjae/baeseokjae.github.io/blob/main/research/evidence/agent-tool-timeout-orphan-process-2026/method.md">https://github.com/baeseokjae/baeseokjae.github.io/blob/main/research/evidence/agent-tool-timeout-orphan-process-2026/method.md</a></li>
+<li><code>run_tool_with_tree_cleanup.py</code> — <a href="https://github.com/baeseokjae/baeseokjae.github.io/blob/main/research/evidence/agent-tool-timeout-orphan-process-2026/run_tool_with_tree_cleanup.py">https://github.com/baeseokjae/baeseokjae.github.io/blob/main/research/evidence/agent-tool-timeout-orphan-process-2026/run_tool_with_tree_cleanup.py</a></li>
+<li><code>test_wrapper.py</code> — <a href="https://github.com/baeseokjae/baeseokjae.github.io/blob/main/research/evidence/agent-tool-timeout-orphan-process-2026/test_wrapper.py">https://github.com/baeseokjae/baeseokjae.github.io/blob/main/research/evidence/agent-tool-timeout-orphan-process-2026/test_wrapper.py</a></li>
+</ul>
+<p>The fixture and driver are re-runnable on a CPU-only Linux host with Python 3 and Node installed, with no model and no network; scratch files go in a temporary directory. Measured from the run&rsquo;s own file timestamps, the 25-trial matrix took about 64 s (07:43:23.6 to 07:44:27.7 UTC) and the full set — matrix, retry probe and wrapper control — about 119 s (07:43:26.0 to 07:45:24.7 UTC) on 2026-12-04. The per-trial PID and heartbeat files under <code>runs/</code> were a private local author check and are not offered as downloads; <code>matrix.csv</code> and <code>matrix.json</code> above are the published source for every count in the table.</p>
+]]></content:encoded></item></channel></rss>
