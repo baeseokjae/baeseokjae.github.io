@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Agent Memory Store Durability on RockB</title><link>https://baeseokjae.github.io/tags/agent-memory-store-durability/</link><description>Recent content in Agent Memory Store Durability on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Mon, 07 Dec 2026 09:05:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/agent-memory-store-durability/index.xml" rel="self" type="application/rss+xml"/><item><title>Agent Memory After a Disk-Full Write: What Survives and What Vanishes</title><link>https://baeseokjae.github.io/posts/agent-memory-disk-full-partial-write-2026/</link><pubDate>Mon, 07 Dec 2026 09:05:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-memory-disk-full-partial-write-2026/</guid><description>A write refused mid-payload leaves three different files: a JSONL store with a valid prefix, a truncated snapshot that loads as empty, or an intact original. Measured on a local fixture, with the writer and loader that make the failure visible.</description><content:encoded><![CDATA[<p>Most agent memory that lives in a file is one of two shapes. Either a JSONL ledger, where each new fact is appended as a line and flushed, or a single JSON snapshot, where the whole store is re-serialised and written back over itself every turn. Both work perfectly until the volume stops accepting bytes: a small VPS fills its disk, a container hits its quota, a log partition runs out of inodes.</p>
+<p>At that point the interesting question is not &ldquo;did the write fail&rdquo;. It is &ldquo;what is in the file now, and will the next start notice&rdquo;. The answer differs by shape, and only one of the three outcomes below is a failure anyone sees.</p>
+<h2 id="what-the-operating-system-actually-promises">What the operating system actually promises</h2>
+<p><code>write(2)</code> does not promise to write everything it was given. The Linux manual page states that a successful call may transfer fewer bytes than requested, and names disk exhaustion as one reason: &ldquo;because there was insufficient space on the disk device to write all of the requested bytes&rdquo; (<a href="https://man7.org/linux/man-pages/man2/write.2.html">man7.org write(2)</a>). The error for a genuinely full device is explicit — &ldquo;ENOSPC: The device containing the file referred to by fd has no room for the data&rdquo; — but the partial transfer is the part that matters most in practice, because the leading bytes are already on disk when the call fails.</p>
+<p>Buffered Python I/O makes this less visible, not more. The bytes you handed to <code>f.write()</code> sit in a Python buffer; the error surfaces at <code>flush()</code>, <code>close()</code>, or an implicit flush when the buffer fills. That is one reason a partial store can appear with no exception at the call site: the data never reached the kernel until something later flushed it.</p>
+<p><code>fsync(2)</code> can also fail on its own. Its manual page lists &ldquo;ENOSPC: Disk space was exhausted while synchronizing&rdquo; and EIO for a write-back error, and since Linux 4.13 write-back errors are reported to all file descriptors that might have written the data (<a href="https://man7.org/linux/man-pages/man2/fsync.2.html">man7.org fsync(2)</a>). So a write that returned success, followed by an fsync that fails, is a store in an unknown state — and code that ignores the fsync return value never learns about it.</p>
+<p>The one operation that is atomic is the rename. &ldquo;If newpath already exists, it will be atomically replaced, so that there is no point at which another process attempting to access newpath will find it missing&rdquo; (<a href="https://man7.org/linux/man-pages/man2/rename.2.html">man7.org rename(2)</a>). Python&rsquo;s <code>os.replace</code> documents the same guarantee — &ldquo;the renaming will be an atomic operation (this is a POSIX requirement)&rdquo; — and notes that it fails across filesystems (<a href="https://docs.python.org/3/library/os.html">Python os documentation</a>). Atomicity of the name swap is not durability of the contents; it only means a reader sees the old file or the new one, never half of each.</p>
+<p><img alt="What survives a failed write at a 33% byte budget: append-only JSONL keeps 26 of 40 facts, an in-place snapshot keeps none, and temp file plus fsync plus os.replace keeps all 20 existing facts." loading="lazy" src="/images/agent-memory-disk-full-partial-write-2026.png"></p>
+<h2 id="the-fixture-behind-the-numbers-below">The fixture behind the numbers below</h2>
+<p>The grid reported here is a local fixture: three store shapes, a 20-fact baseline store, a write turn that has to persist 20 more facts, and a byte budget that stops the write partway. Every cell in the grid used one injector: an in-process writer that accepts the payload prefix up to the budget and then raises <code>OSError(ENOSPC)</code> (errno 28). The second injector — a forked child with <code>RLIMIT_FSIZE</code> set, so <code>write(2)</code> itself fails with EFBIG (errno 27) — was used only for four one-shot pre-checks, run once each: an in-place snapshot rewrite at a 400-byte cap, a temp-file replace at 400 bytes, and a fresh JSONL store at 200 and 600 bytes. The limit caps a file at a maximum size; &ldquo;attempts to extend a file beyond this limit result in delivery of a SIGXFSZ signal… the relevant system call (e.g., write(2), truncate(2)) fails with the error EFBIG&rdquo; (<a href="https://man7.org/linux/man-pages/man2/setrlimit.2.html">man7.org setrlimit(2)</a>).</p>
+<p>Every cell ran five times for each of five budgets (0, 33, 50, 90 and 100 percent of the payload), and every trial inside a cell produced identical results, so the counts below are exact rather than ranges. All 80 failing grid trials raised errno 28; errno 27 appears only in the four pre-check configurations above. The host was Linux 6.17 on aarch64, ext4 on the root device, Python 3.12.3, scratch directory only. The whole grid takes about a fifth of a second; nothing here is a benchmark of a real agent, a real disk, or a real quota.</p>
+<h2 id="what-each-shape-leaves-behind">What each shape leaves behind</h2>
+<table>
+	<thead>
+			<tr>
+					<th>Store shape</th>
+					<th>After a write refused at 33%</th>
+					<th>Strict load</th>
+					<th>Load wrapped in try/except</th>
+					<th>Facts present (of 40)</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>Append-only JSONL</td>
+					<td>2,305 bytes; last line cut mid-object</td>
+					<td>raises <code>JSONDecodeError</code></td>
+					<td>loads, no error flag</td>
+					<td>26 (all 20 old, 6 new)</td>
+			</tr>
+			<tr>
+					<td>JSON snapshot, rewritten in place</td>
+					<td>1,149 bytes, truncated</td>
+					<td>raises <code>JSONDecodeError</code></td>
+					<td>loads and returns nothing</td>
+					<td>0</td>
+			</tr>
+			<tr>
+					<td>Temp file + fsync + <code>os.replace</code></td>
+					<td>original store unchanged at 1,742 bytes</td>
+					<td>loads</td>
+					<td>loads</td>
+					<td>20 (old only)</td>
+			</tr>
+			<tr>
+					<td>Temp file + fsync + <code>os.replace</code>, temp deleted on failure</td>
+					<td>original store unchanged</td>
+					<td>loads</td>
+					<td>loads</td>
+					<td>20 (old only), no leftover file</td>
+			</tr>
+	</tbody>
+</table>
+<p>The append-only row is the one that costs the most in production, because it is the row nobody gets an alert for. At 50 and 90 percent of the payload the byte budget happened to land exactly on a line boundary, so the store after the failure was valid JSONL and every loader read it without complaint: 30 of 40 facts at 50 percent, 38 of 40 at 90 percent. The 10 or 2 missing facts left no gap marker, no error entry and no invalid line — the ledger is simply shorter than it should be. At 33 percent the cut landed inside a line, which splits the outcome in two: a strict loader raises on the torn line, while a common tolerant loader (<code>for line in file: try: json.loads(line) except: continue</code>) skips it and returns 26 facts with no indication that anything was dropped.</p>
+<p>The snapshot row loses everything, including facts that were already on disk. Opening the store for writing truncates it before a single byte of the new payload lands; when the budget runs out mid-object, the file on disk is a fragment. <code>json.load</code> raises <code>JSONDecodeError</code> — &ldquo;when the data being deserialized is not a valid JSON document&rdquo; (<a href="https://docs.python.org/3/library/json.html">Python json documentation</a>) — so a strict loader turns this into a visible crash, which is the good case. The common wrapper, <code>except json.JSONDecodeError: return []</code>, turns it into the bad case: the store loads empty, the agent starts the session convinced it has never met the user, and no exception reaches the supervisor. All 40 facts are gone in that cell, not 20.</p>
+<p>The atomic row is the only one where the pre-existing state survives. The payload goes to <code>store.json.tmp</code> in the same directory, so a failed write leaves the live file at its previous content; the rename never happens; the loader reads 20 facts and a valid store. Without explicit cleanup, the failure also leaves a <code>store.json.tmp</code> behind holding the 1,149 bytes that fitted in the budget, which is why the fourth row exists — the difference between the two atomic rows is a single <code>os.unlink</code> in the exception path, and nothing else changes.</p>
+<h2 id="why-the-run-can-still-exit-0">Why the run can still exit 0</h2>
+<p>In every failing cell above, the write call itself raised <code>OSError</code> with errno 28. The loss was not invisible at the point of failure; it was invisible at the point of recovery. Two code paths decide whether a human ever hears about it. The first is the tool wrapper that called the memory writer: <code>try: memory.save(facts) except OSError: log.warning(...)</code> returns normally, the turn completes, and the process exits 0. The second is the loader on the next start, and it is the more dangerous one, because by then the write error is long gone from the logs and the store looks healthy.</p>
+<p>That asymmetry is what makes a truncated store a silent amnesia rather than an incident: the error is available once, at write time, and the store&rsquo;s own contents never carry a record that a write was cut short. If the wrapper swallows the error and the loader returns an empty list, the agent&rsquo;s only symptom is that it has forgotten things — which reads as a model or prompt problem, not a storage one.</p>
+<h2 id="the-write-discipline-that-converts-this-into-a-visible-failure">The write discipline that converts this into a visible failure</h2>
+<p>The writer below is the fourth row of the table. It writes to a temp file in the same directory (a different filesystem would make the rename fail), flushes the Python buffer before <code>fsync</code>, replaces the destination atomically, deletes the temp file when the write or the sync fails, and re-raises the original error with its errno intact.</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span><span style="color:#f92672">import</span> json<span style="color:#f92672">,</span> os
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">def</span> <span style="color:#a6e22e">save_store</span>(path, facts):
+</span></span><span style="display:flex;"><span>    <span style="color:#e6db74">&#34;&#34;&#34;Durable replace: temp file in the same directory, fsync, atomic rename.&#34;&#34;&#34;</span>
+</span></span><span style="display:flex;"><span>    tmp <span style="color:#f92672">=</span> path <span style="color:#f92672">+</span> <span style="color:#e6db74">&#34;.tmp&#34;</span>
+</span></span><span style="display:flex;"><span>    payload <span style="color:#f92672">=</span> json<span style="color:#f92672">.</span>dumps({<span style="color:#e6db74">&#34;facts&#34;</span>: facts}, separators<span style="color:#f92672">=</span>(<span style="color:#e6db74">&#34;,&#34;</span>, <span style="color:#e6db74">&#34;:&#34;</span>))<span style="color:#f92672">.</span>encode()
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">try</span>:
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">with</span> open(tmp, <span style="color:#e6db74">&#34;wb&#34;</span>) <span style="color:#66d9ef">as</span> fh:
+</span></span><span style="display:flex;"><span>            fh<span style="color:#f92672">.</span>write(payload)
+</span></span><span style="display:flex;"><span>            fh<span style="color:#f92672">.</span>flush()             <span style="color:#75715e"># push Python&#39;s buffer to the OS</span>
+</span></span><span style="display:flex;"><span>            os<span style="color:#f92672">.</span>fsync(fh<span style="color:#f92672">.</span>fileno())  <span style="color:#75715e"># push the OS&#39;s cache to the device</span>
+</span></span><span style="display:flex;"><span>        os<span style="color:#f92672">.</span>replace(tmp, path)      <span style="color:#75715e"># atomic name swap; the old file is never truncated</span>
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">except</span> <span style="color:#a6e22e">OSError</span>:
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">try</span>:
+</span></span><span style="display:flex;"><span>            os<span style="color:#f92672">.</span>unlink(tmp)         <span style="color:#75715e"># do not leave a partial temp file behind</span>
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">except</span> <span style="color:#a6e22e">OSError</span>:
+</span></span><span style="display:flex;"><span>            <span style="color:#66d9ef">pass</span>
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">raise</span>                      <span style="color:#75715e"># errno reaches the caller; nothing is swallowed</span>
+</span></span></code></pre></div><p>Two details in that function do the real work. <code>os.replace</code> is the step that makes the live store never exist in a half-written state; <code>raise</code> is the step that stops the failure from being downgraded to a log line. A version that catches the error and returns <code>False</code> is not more robust: the live store stays intact, but the failed save becomes a return value the caller can ignore — the silent-loss pattern the append-only row shows at 50 and 90 percent, not the empty store of the second row.</p>
+<p>The loader has to match. It refuses to start on a store it cannot parse, instead of substituting an empty one:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span><span style="color:#f92672">import</span> json<span style="color:#f92672">,</span> sys
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">def</span> <span style="color:#a6e22e">load_store</span>(path):
+</span></span><span style="display:flex;"><span>    <span style="color:#e6db74">&#34;&#34;&#34;Refuse to run on an unparseable store. An empty memory is not a recovery.&#34;&#34;&#34;</span>
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">try</span>:
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">with</span> open(path, <span style="color:#e6db74">&#34;rb&#34;</span>) <span style="color:#66d9ef">as</span> fh:
+</span></span><span style="display:flex;"><span>            <span style="color:#66d9ef">return</span> json<span style="color:#f92672">.</span>load(fh)[<span style="color:#e6db74">&#34;facts&#34;</span>]
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">except</span> <span style="color:#a6e22e">FileNotFoundError</span>:
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">return</span> []                   <span style="color:#75715e"># a genuinely new store is the only empty case</span>
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">except</span> (json<span style="color:#f92672">.</span>JSONDecodeError, <span style="color:#a6e22e">KeyError</span>, <span style="color:#a6e22e">TypeError</span>) <span style="color:#66d9ef">as</span> exc:
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">raise</span> <span style="color:#a6e22e">SystemExit</span>(<span style="color:#e6db74">&#34;memory store </span><span style="color:#e6db74">%s</span><span style="color:#e6db74"> is unreadable (</span><span style="color:#e6db74">%s</span><span style="color:#e6db74">); refusing to start&#34;</span>
+</span></span><span style="display:flex;"><span>                         <span style="color:#f92672">%</span> (path, exc)) <span style="color:#f92672">from</span> exc
+</span></span></code></pre></div><p>The <code>FileNotFoundError</code> branch is deliberate: a first run has no store, and that is not an error. Every other parse failure stops the process, which is the behaviour that makes the failure visible instead of expensive. A test that fails when the store is silently empty is three lines — write a known non-empty store, truncate it to half its bytes, assert that <code>load_store</code> raises rather than returning <code>[]</code> — and it is the check that would have caught the second row of the table before it reached production.</p>
+<h2 id="what-this-does-not-prove">What this does not prove</h2>
+<p>No real ENOSPC was produced. The byte budget emulates a device that stops accepting bytes; a real full filesystem, a project quota, or a container overlay limit can surface differently, including as EIO at fsync or as a killed process. Only the host&rsquo;s ext4 filesystem was exercised; NFS, overlayfs, tmpfs and cloud block devices were not, and their error reporting differs — the fsync manual page says so explicitly. Nothing here supports a claim about which databases are atomic. One documented counter-example is worth knowing: SQLite&rsquo;s rollback journal is designed so that &ldquo;transactions appear to be atomic even if the transaction is interrupted by an operating system crash or power failure&rdquo; (<a href="https://www.sqlite.org/atomiccommit.html">SQLite atomic commit</a>), which is the different design decision — the storage engine owns the durability question, so the application never rewrites a file it cannot verify.</p>
+<p>The transferable result is narrower and portable: an append-only store loses the tail and keeps loading, an in-place snapshot loses everything and only fails loudly if the loader is strict, and a temp-file replace keeps the previous state. The first two are silent by construction, not by accident, and the fix for both is the same one line — refuse to load what you cannot parse.</p>
+<h2 id="a-short-checklist-for-a-file-backed-memory-store">A short checklist for a file-backed memory store</h2>
+<ul>
+<li>Replace the whole file only through a temp file in the same directory, <code>flush</code>, <code>fsync</code>, <code>os.replace</code>; delete the temp on failure.</li>
+<li>Let the write error propagate with its errno; a tool wrapper that returns success after a failed memory write hides the only signal you will get.</li>
+<li>Make the loader raise on unparseable content, and keep the single empty-store case for a missing file.</li>
+<li>Add a test that truncates the store and asserts the loader refuses; this is the check that distinguishes amnesia from a healthy start.</li>
+<li>If the store is append-only, keep a per-record integrity check (a sequence number or a checksum per line) so a valid prefix can be told apart from a complete ledger.</li>
+<li>If you delegate durability to a database, say so in the runbook; the failure modes above stop applying, and different ones start.</li>
+</ul>
+<p>Related measurements on this site: <a href="https://baeseokjae.github.io/posts/agent-memory-write-path-reliability-2026/">agent memory write-path reliability</a> for the semantic protocol that assumes writes succeed, <a href="https://baeseokjae.github.io/posts/agent-memory-restore-drill-2026/">agent memory restore drills</a> for recovery from an export rather than from a truncated file, and <a href="https://baeseokjae.github.io/posts/durable-execution-ai-agents-guide-2026/">durable execution for AI agents</a> for the checkpointing view above the file layer.</p>
+]]></content:encoded></item></channel></rss>
