@@ -1,0 +1,169 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>EMFILE Errno 24 on RockB</title><link>https://baeseokjae.github.io/tags/emfile-errno-24/</link><description>Recent content in EMFILE Errno 24 on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Mon, 07 Dec 2026 12:00:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/emfile-errno-24/index.xml" rel="self" type="application/rss+xml"/><item><title>Too Many Open Files: The Descriptor Leak That Ends a Long Agent Session</title><link>https://baeseokjae.github.io/posts/agent-tool-file-descriptor-exhaustion-2026/</link><pubDate>Mon, 07 Dec 2026 12:00:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-tool-file-descriptor-exhaustion-2026/</guid><description>A forked-child probe on one Linux host: a retained three-PIPE Popen leaks 3 descriptors per call, the 19th call fails with Errno 24 at limit 64 and the 83rd at 256, gc.collect() changes nothing while the registry holds the handle, and a close/join helper plus a 50-call baseline test bounds it.</description><content:encoded><![CDATA[<p>An agent session that makes 40 to 100 tool calls rarely dies at the first one. It dies after the process has quietly accumulated a few dozen open handles, and the call that finally raises is usually not the call that leaked. A log write fails, an <code>open()</code> fails, or the next <code>subprocess.Popen</code> fails with <code>OSError: [Errno 24] Too many open files</code>. The tool wrapper catches that as a generic tool error, the model retries, and the retry asks the kernel for more descriptors at exactly the moment there are none to give.</p>
+<p>This article measures the cheapest way to produce that state: a harness that starts a child process with all three standard streams on pipes, keeps the handle in a registry, and never reads or closes it. One such handle costs three descriptors per call, and that rate decides when a session ends. In a forked child with the descriptor limit lowered to 64, the 19th such call raised Errno 24 with 58 descriptors open. At 256, the 83rd call raised it at 250. At 1024, 200 calls reached 604 descriptors without failing. Garbage collection, the reflex fix, changed nothing while the registry still held the handles.</p>
+<h2 id="what-errno-24-is-actually-telling-you">What Errno 24 is actually telling you</h2>
+<p><code>EMFILE</code> is a descriptor-allocation failure, not an out-of-memory or out-of-disk failure. The Linux <code>errno(3)</code> page defines it as &ldquo;Too many open files&rdquo; and attributes it to a limit: &ldquo;Commonly caused by exceeding the RLIMIT_NOFILE resource limit described in getrlimit(2). Can also be caused by exceeding the limit specified in /proc/sys/fs/nr_open&rdquo; (<a href="https://man7.org/linux/man-pages/man3/errno.3.html">errno(3)</a>). The <code>open(2)</code> page states the same condition from the caller&rsquo;s side: &ldquo;EMFILE The per-process limit on the number of open file descriptors has been reached (see the description of RLIMIT_NOFILE in getrlimit(2))&rdquo; (<a href="https://man7.org/linux/man-pages/man2/open.2.html">open(2)</a>).</p>
+<p>The limit itself is described in CPython&rsquo;s <code>resource</code> module as &ldquo;The maximum number of open file descriptors for the current process&rdquo; (<a href="https://docs.python.org/3/library/resource.html">resource</a>). Two properties of that limit explain why the error surfaces far from its cause. It is counted per process, so a process holds one budget for stdin, stdout, stderr, log files, sockets, database handles and every pipe a child process ever left behind. And it is inherited, so the number that applies to a harness is whatever its shell, container runtime, supervisor or service unit passed down, not a property of Python.</p>
+<h2 id="where-three-descriptors-per-call-come-from">Where three descriptors per call come from</h2>
+<p><code>subprocess.PIPE</code> is the documented way to ask for a pipe: &ldquo;Special value that can be used as the stdin, stdout or stderr argument to Popen and indicates that a pipe to the standard stream should be opened. Most useful with Popen.communicate()&rdquo; (<a href="https://docs.python.org/3/library/subprocess.html">subprocess</a>). Passing it for all three streams creates three pipes, and CPython keeps the parent&rsquo;s end of each one as an open file object inside the <code>Popen</code> instance: <code>self.stdin = io.open(p2cwrite, 'wb', bufsize)</code>, <code>self.stdout = io.open(c2pread, 'rb', bufsize)</code> and <code>self.stderr = io.open(errread, 'rb', bufsize)</code> in <code>Popen.__init__</code> (<a href="https://raw.githubusercontent.com/python/cpython/3.11/Lib/subprocess.py">cpython 3.11 subprocess.py</a>).</p>
+<p>Those three file objects own three descriptors in the parent. They are released when the objects are closed, or when the <code>Popen</code> becomes unreachable and its finalisers run. A harness that appends every finished handle to a list for status reporting keeps that reachability alive, so the pipes outlive the child by the whole session. The same page documents the intended exit: &ldquo;Popen objects are supported as context managers via the with statement: on exit, standard file descriptors are closed, and the process is waited for&rdquo; (<a href="https://docs.python.org/3/library/subprocess.html">subprocess</a>).</p>
+<h2 id="measured-three-descriptors-per-retained-handle">Measured: three descriptors per retained handle</h2>
+<p>Four spawn shapes ran 60 calls each at a limit of 64, in a forked child, with the descriptor count read from <code>/proc/self/fd</code> before and after every call. Children were <code>/usr/bin/true</code>, so no application code is involved, and nothing was read from the pipes.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Spawn shape</th>
+					<th>descriptors before</th>
+					<th>end state</th>
+					<th>delta per call</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>subprocess.run(capture_output=True)</code> per call</td>
+					<td>4</td>
+					<td>4 after 60 calls</td>
+					<td>0</td>
+			</tr>
+			<tr>
+					<td><code>Popen</code> with three PIPEs, retained, never read or closed</td>
+					<td>4</td>
+					<td>58 at call 19, Errno 24</td>
+					<td>+3</td>
+			</tr>
+			<tr>
+					<td><code>Popen</code> with three DEVNULL streams, retained, never waited</td>
+					<td>4</td>
+					<td>4 after 60 calls</td>
+					<td>0</td>
+			</tr>
+			<tr>
+					<td><code>Popen</code> with the three pipes closed, then <code>wait()</code>, per call</td>
+					<td>4</td>
+					<td>4 after 60 calls</td>
+					<td>0</td>
+			</tr>
+	</tbody>
+</table>
+<p>Only one shape grows, and it grows linearly at three descriptors per call: a fixed base of four plus three per retained handle. The other three shapes reach the same end state because something eventually closes the pipes — <code>communicate()</code> in the first, no pipes at all in the second, an explicit <code>close()</code> in the fourth. Three trials per cell agreed exactly, and a reproduction in a second CPython build (3.12.13) produced identical per-cell values.</p>
+<h2 id="when-the-failure-arrives">When the failure arrives</h2>
+<table>
+	<thead>
+			<tr>
+					<th><code>RLIMIT_NOFILE</code></th>
+					<th>retained handles</th>
+					<th>open descriptors</th>
+					<th>first failure</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>64</td>
+					<td>18</td>
+					<td>58</td>
+					<td>19th call, <code>Errno 24</code></td>
+			</tr>
+			<tr>
+					<td>256</td>
+					<td>82</td>
+					<td>250</td>
+					<td>83rd call, <code>Errno 24</code></td>
+			</tr>
+			<tr>
+					<td>1024</td>
+					<td>200</td>
+					<td>604</td>
+					<td>none in 200 calls; about 340 by extrapolation</td>
+			</tr>
+	</tbody>
+</table>
+<p>The arithmetic is the whole model: at three descriptors per call from a base of four, a limit of <code>L</code> is reached near <code>(L - 4) / 3</code> calls. The 1024 row is an extrapolation from 200 observed calls, not an observed failure, and the article says so wherever that number appears.</p>
+<p>What failed first is worth stating precisely, because it shapes the diagnosis. At the moment of the first failure the child held 58 of 64 descriptors, and a single <code>os.open('/dev/null')</code> issued immediately afterwards succeeded. The process was not out of descriptors in the abstract; it was out of the several slots that one spawn needs at once, before the child&rsquo;s copies are closed and the parent settles at three per handle. The peak number of slots a single spawn asks for was not instrumented, so treat that mechanism as the likely reading of a measured shape rather than a counted fact. The practical consequence is measured: the failing operation is the next spawn, so the trace points at a tool call that is merely the first one to need more than one slot, not at the handle that leaked.</p>
+<h2 id="gccollect-does-not-reclaim-a-referenced-handle">gc.collect() does not reclaim a referenced handle</h2>
+<p>Calling <code>gc.collect()</code> while the registry still held the handles left the count untouched: 58 stayed 58, 250 stayed 250 and 604 stayed 604. Clearing the registry and collecting again dropped the counts to 8, 8 and 7. The pipe ends are released when the <code>Popen</code> objects become unreachable, which is exactly what a registry prevents; the residual 7 to 8 descriptors after the drop are not explained by the probe and are reported as observed, not interpreted.</p>
+<p>That result is the reason a memory-leak instinct misleads here. The objects are small and the collector has nothing to do with the sockets and pipes still open: refcount reachability, not cyclic garbage, holds them.</p>
+<h2 id="why-a-40-to-100-call-session-can-hit-this">Why a 40 to 100 call session can hit this</h2>
+<p>Three descriptors per call crosses a limit of 1024 at roughly call 340 by extrapolation, which is longer than most sessions run. The inherited soft and hard limits on the measurement host are both 524288, so on that host a session would need on the order of 174,000 retained handles to exhaust the budget — the host&rsquo;s own default is not the realistic trigger, and no survey of platform defaults was performed here.</p>
+<p>The realistic triggers are the other two terms in the equation. A lower configured limit moves the crossing point down in direct proportion: containers, CI runners, service units and shells that hand out smaller values produce exactly the 64 and 256 rows above. And a larger per-call leak moves it down faster: a log file opened per call without a context manager costs one more descriptor per call, so a harness doing both leaks at four per call instead of three and reaches a limit of 1024 at about 255 calls instead of 340. The log-file variant is reasoning from the measured per-descriptor cost, not a measured result of this probe.</p>
+<h2 id="diagnose-it-before-you-patch-it">Diagnose it before you patch it</h2>
+<p>The count is cheap to read on Linux and it names the leak directly:</p>
+<pre tabindex="0"><code>ls /proc/$PID/fd | wc -l                    # descriptors this process holds now
+ls -l /proc/$PID/fd | sed &#39;s/.*-&gt; //&#39; | sort | uniq -c | sort -rn | head
+grep -i &#39;open files&#39; /proc/$PID/limits      # the soft and hard limit that apply
+ulimit -n                                   # soft limit of the current shell
+</code></pre><p>Entries that resolve to <code>pipe:[...]</code> are the ones a subprocess registry holds; entries pointing at a log path are the per-call log handle. Sample the count twice, before and after one tool call, and the delta is the leak rate for that shape. A count that rises by three when a tool finishes and never comes back down is this article&rsquo;s failure mode; a count that rises and falls is a wrapper that closes its handles.</p>
+<h2 id="the-fix-is-close-reaped-and-bounded">The fix is close, reaped and bounded</h2>
+<p>The smallest correct change is the documented one: use <code>Popen</code> as a context manager so the three standard descriptors are closed and the child is waited for on exit. When the wrapper must keep the handle — to report an exit status later — close the streams explicitly and reap the child. The helper below does that in one call, and its registry refuses to grow without bound:</p>
+<pre tabindex="0"><code>from close_tool_process import BoundedRegistry, close_tool_process
+
+registry = BoundedRegistry(limit=8)   # finished handles; eviction closes them
+
+def run_tool(cmd, timeout=30):
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return close_tool_process(proc, kill=True, timeout=2)
+    registry.add(proc)                # closes and reaps whoever it evicts
+    return out, err
+</code></pre><p><code>close_tool_process(proc)</code> terminates or kills the child, closes <code>stdin</code>, <code>stdout</code> and <code>stderr</code>, waits with a timeout and returns the handle, so a caller can still read <code>returncode</code> afterwards. The registry caps retained handles at eight, which caps the descriptor cost of finished calls at about 24 instead of letting it grow by three per call. Two smaller changes remove leaks before they start: send streams to <code>subprocess.DEVNULL</code> when the output is not used, and open per-call log files with <code>with</code> so the handle closes even when the call raises.</p>
+<h2 id="a-test-that-fails-when-the-leak-comes-back">A test that fails when the leak comes back</h2>
+<p>A wrapper change is easy to regress, so the check belongs in the test suite. The 50-call test in the evidence directory asserts that the count returns to the process baseline after the wrapper&rsquo;s own calls, and measures the leaking control rather than trusting a comment:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Case, 50 calls</th>
+					<th>open descriptors after</th>
+					<th>verdict</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>with Popen(...)</code> and <code>communicate()</code></td>
+					<td>4</td>
+					<td>at baseline</td>
+			</tr>
+			<tr>
+					<td><code>close_tool_process()</code> on each handle, objects kept</td>
+					<td>4</td>
+					<td>at baseline</td>
+			</tr>
+			<tr>
+					<td><code>BoundedRegistry(limit=4)</code> at its peak</td>
+					<td>16</td>
+					<td>bounded at 4 handles x 3</td>
+			</tr>
+			<tr>
+					<td>retained-PIPE control, never closed</td>
+					<td>64 (3.0 per call)</td>
+					<td>leak reproduced</td>
+			</tr>
+			<tr>
+					<td>same control after <code>gc.collect()</code></td>
+					<td>64</td>
+					<td>collector does not help</td>
+			</tr>
+			<tr>
+					<td>same control after <code>close()</code> and dropping the list</td>
+					<td>4</td>
+					<td>released</td>
+			</tr>
+	</tbody>
+</table>
+<p>The test passes on the current helper and would fail if a future edit stopped closing a stream, because the first assertion compares against the baseline rather than a hard-coded number.</p>
+<h2 id="checklist">Checklist</h2>
+<ol>
+<li>Use <code>with Popen(...)</code> as the default; only keep a handle when a later step needs <code>returncode</code>.</li>
+<li>If you keep the handle, close <code>stdin</code>, <code>stdout</code> and <code>stderr</code> as soon as the output is read, then <code>wait()</code>.</li>
+<li>Bound any registry of finished handles, and close on eviction.</li>
+<li>Send unused streams to <code>subprocess.DEVNULL</code> instead of <code>PIPE</code>.</li>
+<li>Open per-call log files and sockets with <code>with</code>, never as bare module-level objects created inside the loop.</li>
+<li>Assert the descriptor count returns to baseline in a test, and alert when a session&rsquo;s count grows monotonically.</li>
+<li>When <code>Errno 24</code> appears, read <code>/proc/&lt;pid&gt;/fd</code> before retrying; the retry spends the last free slots.</li>
+</ol>
+<h2 id="what-this-does-not-show">What this does not show</h2>
+<p>One Linux host, one CPython build per run, synthetic <code>/usr/bin/true</code> children, three trials per cell, 60 to 200 calls per trial, and no agent harness or long-running daemon. Limits were lowered with <code>RLIMIT_NOFILE</code> inside a forked child rather than by exhausting a real container, so the failures here are induced, not observed in production. The three-descriptor cost applies to a <code>Popen</code> holding three pipes over a fixed base of four; a harness that also retains sockets, duplicated handles or log files leaks more per call and was not measured. The 1024 row never reached failure, so its crossing point is a linear extrapolation. Retry amplification is reasoned from the mechanism: the probe called <code>Popen</code> again after the first failure, but no tool wrapper was exercised end to end. macOS and Windows descriptor semantics differ and were not tested. No traffic, ranking or cost outcome is claimed.</p>
+<h2 id="files-and-related-reading">Files and related reading</h2>
+<p>The probe, the 18-cell record, the helper and the test are in this article&rsquo;s evidence directory: <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-tool-file-descriptor-exhaustion-2026/local/probe_fd.py">probe_fd.py</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-tool-file-descriptor-exhaustion-2026/local/probe.json">probe.json</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-tool-file-descriptor-exhaustion-2026/close_tool_process.py">close_tool_process.py</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-tool-file-descriptor-exhaustion-2026/test_fd_baseline.py">test_fd_baseline.py</a> and <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-tool-file-descriptor-exhaustion-2026/README.md">README.md</a>.</p>
+<p>Three adjacent failure modes are measured separately on this site. A child that survives a tool timeout is <a href="https://baeseokjae.github.io/posts/agent-tool-timeout-orphan-process-2026/">agent-tool-timeout-orphan-process-2026</a>, which covers the kill-and-join half of <code>close_tool_process</code>. Output that is read but capped is <a href="https://baeseokjae.github.io/posts/agent-tool-result-truncation-loss-2026/">agent-tool-result-truncation-loss-2026</a>; a descriptor leak differs in that the output is never read at all. A run that is idle rather than exhausted looks identical from the outside, and <a href="https://baeseokjae.github.io/posts/local-agent-stall-watchdog-2026/">local-agent-stall-watchdog-2026</a> separates the two.</p>
+]]></content:encoded></item></channel></rss>
