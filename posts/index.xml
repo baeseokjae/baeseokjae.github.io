@@ -1,4 +1,203 @@
-<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Posts on RockB</title><link>https://baeseokjae.github.io/posts/</link><description>Recent content in Posts on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Thu, 10 Dec 2026 12:07:21 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/posts/index.xml" rel="self" type="application/rss+xml"/><item><title>Isolate Agent Scratch Directories and Verify Result Ownership Across Retries</title><link>https://baeseokjae.github.io/posts/agent-scratch-dir-collision-2026/</link><pubDate>Thu, 10 Dec 2026 11:30:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-scratch-dir-collision-2026/</guid><description>Two concurrent attempts of one job need separate scratch directories and a provable link from each result to its attempt. A six-check Python suite on one Linux host: 8 concurrent attempts, 8 distinct 0700 directories, 0 malformed reads across 1,977 rename-published reads, and cleanup or reclamation refusing unproven ownership.</description><content:encoded><![CDATA[<p>An agent job is retried after a timeout while the first attempt is still finishing. Both attempts are legitimate: the scheduler cannot know the first is alive, and the work has to complete. If both were told to use <code>/tmp/&lt;job-id&gt;</code>, they now write into the same directory. One attempt overwrites the other&rsquo;s result, or cleanup at the end of the first deletes files the second is still writing. The published artifact may end up carrying one attempt&rsquo;s bytes under another attempt&rsquo;s job id, and nothing in the log names the directory as the cause.</p>
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Posts on RockB</title><link>https://baeseokjae.github.io/posts/</link><description>Recent content in Posts on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Thu, 10 Dec 2026 13:28:20 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/posts/index.xml" rel="self" type="application/rss+xml"/><item><title>Ollama Works in Your Terminal but Not in the Agent: The Proxy That Captures localhost</title><link>https://baeseokjae.github.io/posts/agent-local-model-proxy-hijack-2026/</link><pubDate>Thu, 10 Dec 2026 13:08:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-local-model-proxy-hijack-2026/</guid><description>262 loopback requests on one Linux host: with HTTP_PROXY set and no NO_PROXY, curl, urllib and requests send a model request for 127.0.0.1 to the proxy while Node fetch goes direct, and the three clients fail with three different error texts.</description><content:encoded><![CDATA[<p>The model server is running. <code>ollama list</code> in one terminal shows the models. Then the agent reports that no models are installed, or the tool call dies with <code>Connection refused</code> against an address that is plainly listening, or <code>curl http://127.0.0.1:11434/api/tags</code> fails with exit 7 and <code>HTTP 000</code> while a Node-based tool in the same shell talks to the same port without complaint.</p>
+<p>None of those messages mention a proxy, and that is the point. On this Linux host, with <code>HTTP_PROXY</code> and <code>http_proxy</code> exported and no <code>NO_PROXY</code>, <code>curl</code>, CPython&rsquo;s <code>urllib</code> and <code>requests</code> each sent a request for <code>http://127.0.0.1:18434/api/tags</code> to a proxy on a different port. Node 24&rsquo;s <code>fetch</code> sent the same request straight to the target. One shell, two behaviours, decided by which HTTP client the tool happens to use.</p>
+<p>That split is worth measuring rather than guessing about, because the diagnosis changes what you fix: the environment that starts the process, the client library, or the model server. This article reports a 262-request loopback experiment that separates those three.</p>
+<h2 id="the-one-line-check-that-should-come-before-any-model-debugging">The one-line check that should come before any model debugging</h2>
+<pre tabindex="0"><code>env | grep -i proxy
+</code></pre><p>If that prints anything containing a host and port that is not your model server, the next question is not &ldquo;is Ollama up&rdquo; but &ldquo;where did this request go&rdquo;. The two answers are cheap to distinguish: a proxy on a reachable port answers with its own body or its own 502, a proxy on a closed port produces a connect error against the proxy&rsquo;s port, and a request that actually reached <code>11434</code> produces the model list.</p>
+<p>The rest of this piece is the measured version of that reasoning: which client obeys which variable, which error text names the proxy, and which <code>NO_PROXY</code> spelling is narrow enough to keep and wide enough to cover every client in the process tree.</p>
+<h2 id="what-the-clients-document-and-what-they-do-not">What the clients document, and what they do not</h2>
+<p>All three non-Node clients document proxy environment support without any loopback exception. libcurl&rsquo;s environment page says that for a URL it &ldquo;first extracts the scheme part from the URL and checks if there is a given proxy set for that in its corresponding environment variable&rdquo;, and that &ldquo;These proxy variables are also checked for in their uppercase versions, except the http_proxy one which is only used lowercase&rdquo; (<a href="https://curl.se/libcurl/c/libcurl-env.html">libcurl env</a>). Requests states that unless overridden per request it &ldquo;relies on the proxy configuration defined by standard environment variables <code>http_proxy</code>, <code>https_proxy</code>, <code>no_proxy</code>, and <code>all_proxy</code>&rdquo;, with uppercase variants also supported (<a href="https://requests.readthedocs.io/en/latest/user/advanced/">Requests advanced usage</a>). CPython says that &ldquo;if proxy settings are detected (for example, when a <code>*_proxy</code> environment variable like <code>http_proxy</code> is set), <code>ProxyHandler</code> is default installed and makes sure the requests are handled through the proxy&rdquo; (<a href="https://docs.python.org/3/library/urllib.request.html">urllib.request</a>).</p>
+<p>Read those three sentences together and the design is clear: the proxy is chosen by URL scheme, not by destination address. Nothing in the documented default says &ldquo;but not for 127.0.0.1&rdquo;. The exclusion mechanism is <code>no_proxy</code>, which is why the spelling of that variable ends up mattering more than the proxy address itself.</p>
+<p>Node is the outlier in the other direction. <code>NODE_USE_ENV_PROXY=1</code> is documented as: &ldquo;When enabled, Node.js parses the HTTP_PROXY, HTTPS_PROXY and NO_PROXY environment variables during startup, and routes requests through the specified proxy&rdquo; (<a href="https://nodejs.org/api/cli.html">Node.js CLI</a>). The same page marks the option as added in v24.0.0 and v22.21.0, and says the <code>--use-env-proxy</code> flag is equivalent. The flag being opt-in is the whole story of the Node column below: an unmodified <code>fetch</code> on this build ignores the variables entirely.</p>
+<h2 id="the-measurement">The measurement</h2>
+<p>A fake Ollama endpoint on <code>127.0.0.1:18434</code> returned a realistic <code>/api/tags</code> body listing one model. A recording HTTP proxy on <code>127.0.0.1:18899</code> logged the absolute request target and the <code>Host</code> header and answered either <code>200 {&quot;models&quot;:[]}</code> or a 502 HTML page. A third address, <code>127.0.0.1:18898</code>, was closed and used as the dead proxy. Every cell is one <code>GET</code> to <code>http://&lt;host&gt;:18434/api/tags</code>; landing is decided by before-and-after line counts in the two server-side hit logs, not by what the client printed.</p>
+<p>Five client arms were used: curl 8.5.0, CPython 3.12 <code>urllib</code>, requests 2.34.2, Node v24.24.0 <code>fetch</code>, and the same Node <code>fetch</code> with <code>NODE_USE_ENV_PROXY=1</code>. The main matrix crossed those arms with two host spellings (<code>127.0.0.1</code>, <code>localhost</code>), five environment cases (live proxy answering 200, live proxy answering 502, dead proxy, <code>NO_PROXY=127.0.0.1,localhost</code>, no proxy variables), and three replications. A grammar batch added five <code>NO_PROXY</code> spellings, and a case batch separated uppercase-only from lowercase-only variables. The run recorded 262 requests: 114 landed on the target, 92 on the proxy, and 56 reached neither. All replications inside a cell agreed.</p>
+<table>
+	<thead>
+			<tr>
+					<th>client</th>
+					<th>no proxy vars</th>
+					<th>proxy on 18899 answers 200</th>
+					<th>proxy answers 502</th>
+					<th>proxy port closed</th>
+					<th><code>NO_PROXY=127.0.0.1,localhost</code></th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>curl 8.5.0</td>
+					<td>target body</td>
+					<td>proxy body <code>{&quot;models&quot;:[]}</code>, HTTP 200, exit 0</td>
+					<td>proxy HTML, HTTP 502, exit 0 because <code>-f</code> was not used</td>
+					<td>exit 7, HTTP 000</td>
+					<td>target body</td>
+			</tr>
+			<tr>
+					<td>urllib 3.12</td>
+					<td>target body</td>
+					<td>proxy body</td>
+					<td><code>HTTPError 502</code></td>
+					<td><code>URLError</code> Errno 111</td>
+					<td>target body</td>
+			</tr>
+			<tr>
+					<td>requests 2.34.2</td>
+					<td>target body</td>
+					<td>proxy body</td>
+					<td>502 response body</td>
+					<td><code>ProxyError</code> naming 127.0.0.1:18898</td>
+					<td>target body</td>
+			</tr>
+			<tr>
+					<td>Node 24 fetch, default</td>
+					<td>target body</td>
+					<td>target body</td>
+					<td>target body</td>
+					<td>target body</td>
+					<td>target body</td>
+			</tr>
+			<tr>
+					<td>Node 24 fetch, <code>NODE_USE_ENV_PROXY=1</code></td>
+					<td>target body</td>
+					<td>proxy dialled, request cancelled</td>
+					<td>proxy dialled, request cancelled</td>
+					<td><code>ECONNREFUSED 127.0.0.1:18898</code></td>
+					<td>target body</td>
+			</tr>
+	</tbody>
+</table>
+<p>Two details in that table are the ones an operator can act on.</p>
+<p>The first is the proxy&rsquo;s log line. For the curl cell it reads <code>request_target: http://127.0.0.1:18434/api/tags</code>, <code>host: 127.0.0.1:18434</code>, <code>absolute_form: true</code>. The proxy did not receive a request for itself; it received the loopback URL in absolute form and was expected to fetch it. That is what an HTTP forward proxy does, and it is why a proxy on a developer laptop or in an egress gateway can accept the connection and still return something that is not your model list.</p>
+<p>The second is the body. When the proxy answered 200 with <code>{&quot;models&quot;:[]}</code>, the response was a syntactically valid Ollama tag list with zero models. curl exited 0. Nothing failed at the HTTP layer. A client that parses <code>/api/tags</code> and reports <code>len(models) == 0</code> will tell the operator there are no models installed, while the real server on 11434 holds a model. This is the silent case: no error text at all, and the diagnosis usually starts in the wrong place, at the model store or the pull command.</p>
+<h2 id="three-clients-three-failure-texts-for-one-dead-proxy">Three clients, three failure texts for one dead proxy</h2>
+<p>With the proxy port closed and both variables still set, the same URL produced three different messages. curl 8.5.0 printed <code>curl: (7) Failed to connect to 127.0.0.1 port 18898 after 0 ms: Couldn't connect to server</code> and exited 7 with HTTP code 000. <code>urllib</code> raised <code>URLError: &lt;urlopen error [Errno 111] Connection refused&gt; (reason=[Errno 111] Connection refused)</code>. requests raised <code>ProxyError: HTTPConnectionPool(host='127.0.0.1', port=18898): Max retries exceeded with url: http://127.0.0.1:18434/api/tags (Caused by ProxyError('Unable to connect to proxy', NewConnectionError(...)))</code>.</p>
+<p>Only the third names both addresses. The curl and urllib texts name the proxy&rsquo;s port in the socket error, which is the useful clue if you know the proxy port and useless if you do not, because <code>Connection refused</code> is exactly what a stopped model server produces too. That equivalence was checked directly: with no proxy variables set at all, a closed loopback port produced <code>curl: (7) Failed to connect to 127.0.0.1 port 18997 after 0 ms: Couldn't connect to server</code> with <code>http_code=000</code>, and <code>urllib</code> raised <code>URLError(ConnectionRefusedError(111, 'Connection refused'))</code>. The errno does not identify the culprit; the port in the message does.</p>
+<p>Note also what curl did not do: with <code>-f</code> absent, the 502 case exited 0. A wrapper that checks only the exit status treats a proxy error page as a successful fetch and hands the HTML to the JSON parser, which is the next confusing error in the chain.</p>
+<h2 id="which-no_proxy-spelling-each-client-actually-honours">Which NO_PROXY spelling each client actually honours</h2>
+<p>The grammar batch asked the narrow question: given that the proxy is live, which spellings send the request direct, separately for each host spelling. &ldquo;Direct&rdquo; means the target logged a hit; &ldquo;proxy&rdquo; means the proxy did.</p>
+<table>
+	<thead>
+			<tr>
+					<th><code>NO_PROXY</code> value</th>
+					<th>curl 127.0.0.1</th>
+					<th>curl localhost</th>
+					<th>requests 127.0.0.1</th>
+					<th>requests localhost</th>
+					<th>urllib 127.0.0.1</th>
+					<th>urllib localhost</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>127.0.0.1</code></td>
+					<td>direct</td>
+					<td>proxy</td>
+					<td>direct</td>
+					<td>proxy</td>
+					<td>direct</td>
+					<td>proxy</td>
+			</tr>
+			<tr>
+					<td><code>localhost</code></td>
+					<td>proxy</td>
+					<td>direct</td>
+					<td>proxy</td>
+					<td>direct</td>
+					<td>proxy</td>
+					<td>direct</td>
+			</tr>
+			<tr>
+					<td><code>.localhost</code></td>
+					<td>proxy</td>
+					<td>direct</td>
+					<td>proxy</td>
+					<td>direct</td>
+					<td>proxy</td>
+					<td>direct</td>
+			</tr>
+			<tr>
+					<td><code>127.0.0.0/8</code></td>
+					<td>direct</td>
+					<td>proxy</td>
+					<td>direct</td>
+					<td>proxy</td>
+					<td>proxy</td>
+					<td>proxy</td>
+			</tr>
+			<tr>
+					<td><code>127.0.0.1:18434</code></td>
+					<td>proxy</td>
+					<td>proxy</td>
+					<td>proxy</td>
+					<td>proxy</td>
+					<td>direct</td>
+					<td>proxy</td>
+			</tr>
+	</tbody>
+</table>
+<p>The only spelling in that table that covers both host spellings for all three clients is the pair <code>127.0.0.1,localhost</code>. Each single entry covers one spelling and leaves the other captured. <code>.localhost</code> behaves like <code>localhost</code>, so it never helps a numeric address. The CIDR block works for curl and requests but not for <code>urllib</code>, which kept sending to the proxy for both spellings. The host-and-port form is the reverse: only <code>urllib</code> accepted it, and it did nothing for <code>127.0.0.1</code> under curl or requests.</p>
+<p>That asymmetry is the practical hazard. A team that writes <code>NO_PROXY=127.0.0.1</code> to cover the numeric address leaves every <code>localhost</code> client exposed, and a codebase that mixes <code>127.0.0.1:11434</code> and <code>localhost:11434</code> in config files will hit it. The measured safe default is the pair, written once in the environment that starts the process.</p>
+<p>The Node arms in the grammar batch could not be scored the same way, because the default arm never dials the proxy and the <code>NODE_USE_ENV_PROXY=1</code> arm fails at the fixture&rsquo;s missing <code>CONNECT</code> handler for any cell it does not bypass. Where it reached the target, the evidence still shows it honoured <code>127.0.0.1</code>, <code>localhost</code>, <code>.localhost</code> and the <code>host:port</code> form for the matching spelling, and did not treat an unmatched spelling as a bypass.</p>
+<h2 id="the-case-trap-and-the-opt-in">The case trap and the opt-in</h2>
+<p>Variable case is not cosmetic. With only <code>HTTP_PROXY</code> set, curl went to the target; with only <code>http_proxy</code> set, it went to the proxy. That is the documented libcurl behaviour for the http scheme, and it was reproduced for both host spellings. requests and <code>urllib</code> honoured the uppercase-only arm and the lowercase-only arm equally, which matches their documentation.</p>
+<p>So a curl wrapper can appear immune to a proxy that a Python SDK in the same container obeys, purely because the image exports only the uppercase name. Debugging from the curl result alone will point at the model server.</p>
+<p>Node sits outside this argument in a different way. On this build, the default arm ignored <code>HTTP_PROXY</code>, <code>http_proxy</code> and a dead proxy address in every case: all five environment columns in the matrix show a direct hit on the target. Setting <code>NODE_USE_ENV_PROXY=1</code> changed the destination, proven by the dead-proxy cell, which failed with <code>TypeError: fetch failed cause=ECONNREFUSED: connect ECONNREFUSED 127.0.0.1:18898</code> rather than reaching 11434. That is the cell to quote when someone says &ldquo;Node ignores proxies&rdquo;; the correct statement is &ldquo;Node ignores them unless the opt-in is set&rdquo;, and a harness image that sets it for egress can therefore capture loopback too.</p>
+<p>The live-proxy Node cells ended in <code>TypeError: fetch failed cause=Error: Request was cancelled.</code> with no request logged at the target or the proxy. The fixture proxy had no <code>CONNECT</code> handler, so this experiment cannot say what Node renders as a body through a working proxy. It can say that the destination changed.</p>
+<h2 id="decision-table">Decision table</h2>
+<table>
+	<thead>
+			<tr>
+					<th>situation</th>
+					<th>what to set</th>
+					<th>why</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>curl or a shell wrapper calling <code>127.0.0.1:11434</code></td>
+					<td><code>NO_PROXY=127.0.0.1,localhost</code> in the wrapper&rsquo;s environment, and check whether only <code>http_proxy</code> (lowercase) is exported</td>
+					<td>curl ignores uppercase <code>HTTP_PROXY</code> for http, and a single-entry <code>NO_PROXY</code> misses one spelling</td>
+			</tr>
+			<tr>
+					<td>Python with requests or urllib</td>
+					<td>the same pair; construct the <code>urllib</code> opener after the environment is final</td>
+					<td>both honour uppercase and lowercase, and <code>urllib</code> reads proxy settings when the opener is built</td>
+			</tr>
+			<tr>
+					<td>Node 24 tool</td>
+					<td>no bypass needed unless <code>NODE_USE_ENV_PROXY=1</code> or <code>--use-env-proxy</code> is set anywhere in the image or CLI</td>
+					<td>the default ignores the variables; the opt-in does not</td>
+			</tr>
+			<tr>
+					<td>systemd unit, container entrypoint, CI image</td>
+					<td><code>Environment=NO_PROXY=127.0.0.1,localhost</code> in the unit or <code>ENV NO_PROXY=...</code> in the image</td>
+					<td>a fix in an interactive shell does not reach the service that runs the agent</td>
+			</tr>
+			<tr>
+					<td>a client behind a corporate proxy that must still reach loopback</td>
+					<td>the pair, plus a client-side check of the proxy&rsquo;s own log</td>
+					<td>with a reachable proxy the failure can be a valid-looking empty model list</td>
+			</tr>
+	</tbody>
+</table>
+<p>The last row deserves emphasis. The expensive version of this bug is not the refused connection; it is the 200 with the wrong body, because a wrapper that retries on exceptions will not retry, and a health check that asserts HTTP 200 will pass.</p>
+<h2 id="ruling-the-proxy-out-and-what-remains">Ruling the proxy out, and what remains</h2>
+<p>The clean test is to make the client print the address it connected to, or to read the destination&rsquo;s own log. If the request provably arrived at <code>11434</code>, the proxy is not the cause, and the remaining failures are ordinary ones: a single-slot server queueing behind another request, a request that timed out after it was accepted, or a long prefill that a watchdog reads as a hang. Those are covered by <a href="https://baeseokjae.github.io/posts/ollama-api-local-llm-integration-developer-guide-2026/">the local API integration guide</a>, <a href="https://baeseokjae.github.io/posts/local-llm-concurrent-agent-sessions-2026/">the concurrent-session measurement</a>, <a href="https://baeseokjae.github.io/posts/ollama-abandoned-request-cost-2026/">the abandoned-request cost piece</a> and <a href="https://baeseokjae.github.io/posts/local-agent-stall-watchdog-2026/">the stall watchdog note</a>. This article only covers the step before those: whether the bytes were aimed at the model at all.</p>
+<p>The context in which the capture is most likely to be created is an egress gateway or sandboxed agent harness that sets proxy variables for outbound traffic and also expects the agent to reach a local model runtime, the pattern described in <a href="https://baeseokjae.github.io/posts/onecli-sandboxed-agent-harness-teams/">the OneCLI harness review</a>. In that setup the proxy is deliberate and correct for the internet; the loopback bypass is the missing line.</p>
+<h2 id="limits-of-this-measurement">Limits of this measurement</h2>
+<p>Everything here comes from one Linux host with one version per client: curl 8.5.0, CPython 3.12, requests 2.34.2, Node v24.24.0. The probe did not record a patch-level interpreter version; the only version evidence in the run logs is the user agent <code>Python-urllib/3.12</code>. A SOCKS proxy, a PAC file, a transparent interceptor or a TLS-terminating gateway changes both the body and the error text, and none was tested. The proxy bodies were synthetic, so the article reports what each client printed and does not claim how a particular SDK renders <code>{&quot;models&quot;:[]}</code>. The Node through-proxy body path is unresolved for the reason given above. Windows treats environment variable names case-insensitively, so the uppercase/lowercase result does not transfer there.</p>
+<p>Within those limits, the check is one command and the fix is one variable. The order that saves time is: look for proxy variables, read the port in the error text, then decide whether you are debugging the client&rsquo;s route or the server.</p>
+<h2 id="evidence">Evidence</h2>
+<p>The probe driver, the target and proxy fixture, the 262-row request table and the method note are in the site repository, and the run is reproducible from the first four files with <code>PROBE_LOG_DIR</code> and <code>PROBE_OUT_DIR</code> pointing at empty directories:</p>
+<ul>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-local-model-proxy-hijack-2026/probe.py">probe.py</a></li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-local-model-proxy-hijack-2026/proxy_fixture.py">proxy_fixture.py</a></li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-local-model-proxy-hijack-2026/matrix.csv">matrix.csv</a></li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-local-model-proxy-hijack-2026/method.md">method.md</a></li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-local-model-proxy-hijack-2026/closed-port-check.txt">closed-port-check.txt</a> — the supplementary baseline check with no proxy variables set, run at 13:08:45 UTC the same day</li>
+</ul>
+<p>The experiment ran on 2026-12-10 between 12:37 and 12:42 UTC on a loopback-only interface with no external requests.</p>
+]]></content:encoded></item><item><title>Isolate Agent Scratch Directories and Verify Result Ownership Across Retries</title><link>https://baeseokjae.github.io/posts/agent-scratch-dir-collision-2026/</link><pubDate>Thu, 10 Dec 2026 11:30:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-scratch-dir-collision-2026/</guid><description>Two concurrent attempts of one job need separate scratch directories and a provable link from each result to its attempt. A six-check Python suite on one Linux host: 8 concurrent attempts, 8 distinct 0700 directories, 0 malformed reads across 1,977 rename-published reads, and cleanup or reclamation refusing unproven ownership.</description><content:encoded><![CDATA[<p>An agent job is retried after a timeout while the first attempt is still finishing. Both attempts are legitimate: the scheduler cannot know the first is alive, and the work has to complete. If both were told to use <code>/tmp/&lt;job-id&gt;</code>, they now write into the same directory. One attempt overwrites the other&rsquo;s result, or cleanup at the end of the first deletes files the second is still writing. The published artifact may end up carrying one attempt&rsquo;s bytes under another attempt&rsquo;s job id, and nothing in the log names the directory as the cause.</p>
 <p>This is not the same problem as running the same job twice. Scheduler deduplication decides how many executions should exist; this article is about what each execution is allowed to write into, and how a reader can tell which attempt produced a given result. It assumes two executions exist on purpose and asks what must be true for them to coexist without corrupting each other.</p>
 <h2 id="what-mkdtemp-guarantees-and-what-it-does-not">What <code>mkdtemp</code> guarantees, and what it does not</h2>
 <p>CPython&rsquo;s documentation for <code>tempfile.mkdtemp</code> is unusually direct: it &ldquo;creates a temporary directory in the most secure manner possible. There are no race conditions in the directory&rsquo;s creation. The directory is readable, writable, and searchable only by the creating user ID&rdquo; (<a href="https://docs.python.org/3/library/tempfile.html)">https://docs.python.org/3/library/tempfile.html)</a>. That is exactly the property two concurrent attempts need at the allocation step: neither can be handed the path the other received, and on POSIX the mode is 0700.</p>
