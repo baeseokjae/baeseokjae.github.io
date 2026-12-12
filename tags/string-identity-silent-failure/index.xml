@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>String Identity Silent Failure on RockB</title><link>https://baeseokjae.github.io/tags/string-identity-silent-failure/</link><description>Recent content in String Identity Silent Failure on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Fri, 11 Dec 2026 01:00:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/string-identity-silent-failure/index.xml" rel="self" type="application/rss+xml"/><item><title>Unicode Normalization in Agent Memory: One Person, Two Rows, Zero Matches</title><link>https://baeseokjae.github.io/posts/agent-memory-unicode-normalization-entity-split-2026/</link><pubDate>Fri, 11 Dec 2026 01:00:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-memory-unicode-normalization-entity-split-2026/</guid><description>An 11-entity, 44-insert SQLite fixture: raw string keys produced 36 rows for 11 people and missed 25 of 44 surface forms, NFC left every entity split, and NFKC plus casefold cut it to 16 rows and 5 misses — while FTS5&amp;#39;s default tokenizer merged two different people into one match and returned nothing for &amp;#39;strasse&amp;#39;. Includes the two-key ingest fix and the script.</description><content:encoded><![CDATA[<p>An agent memory store keys people, projects and files by a string. The string arrives from whatever produced it — a macOS path, a pasted PDF, a web form, a tool response — and those producers do not always encode the same name the same way. The row is written, the agent looks it up the next day with an exact-match query, gets nothing back, concludes it has never met the person, and writes a second record. The <code>UNIQUE</code> constraint never fires, because the two strings really are different byte sequences.</p>
+<p>Nothing raises. That is the whole problem: the store is behaving exactly as specified, and the specification is the bug.</p>
+<p>This article measures the failure on a small deterministic fixture, then states the fix that survived the measurement: one display string, one identity key, one search key, with three different policies.</p>
+<h2 id="same-text-different-bytes">Same text, different bytes</h2>
+<p>The letter é has two legal encodings. In NFC it is the single code point U+00E9; in NFD it is U+0065 followed by the combining acute U+0301. Both render as é. Both are valid UTF-8. They are not equal under a binary comparison, and a database that compares bytes — which is what <code>=</code> and <code>UNIQUE</code> do — sees two different names.</p>
+<p>Unicode Standard Annex #15 defines this precisely: normalization forms &ldquo;make it possible to determine whether any two Unicode strings are equivalent&rdquo;, and &ldquo;a binary comparison of the transformed strings will then determine equivalence&rdquo; (<a href="https://www.unicode.org/reports/tr15/">unicode.org/reports/tr15</a>). The same document notes that ASCII is left untouched by all forms — which is why a store developed on ASCII test data looks healthy.</p>
+<p>Canonical equivalence is only the first layer. Compatibility characters are a second: the ligature ﬁ is U+FB01 in one source and the two letters &ldquo;fi&rdquo; in another, and fullwidth Ｑｗｅｎ is U+FF31 U+FF57 U+FF45 U+FF4E rather than &ldquo;Qwen&rdquo;. Hangul has both spellings too: precomposed 한국어 is U+D55C U+AD6D U+C5B4, while the decomposed form is the conjoining Jamo U+1112 U+1161 U+11AB U+1100 U+116E U+11A8 U+110B U+1165. NFC recomposes the Jamo; it does not turn ﬁ into &ldquo;fi&rdquo; or fullwidth into ASCII, because those are compatibility mappings, not canonical ones.</p>
+<p>This is not a hypothetical producer. Apple&rsquo;s volume-format technote states that HFS Plus &ldquo;stores strings fully decomposed and in canonical order&rdquo;, and that its comparison is case-insensitive (<a href="https://developer.apple.com/library/archive/technotes/tn/tn1150.html">developer.apple.com TN1150</a>). A path read from such a volume and a name typed into a web form can therefore be different byte sequences for the same person. I did not verify APFS behaviour in this run, so the article says HFS Plus and nothing broader.</p>
+<h2 id="the-fixture">The fixture</h2>
+<p>Eleven entities drawn from name surfaces that real stacks actually produce: accented Latin (José Álvarez, Müller, ÅNGSTRÖM Labs, Nguyễn Thị Hoa), German ß (Straße GmbH), Turkish dotted İ (İlker Yılmaz), Korean (한국어), the ﬁ ligature, fullwidth Latin (Ｑｗｅｎ), and plain ASCII names. Each entity has four surface forms: the canonical spelling, a deliberately decomposed spelling, a fullwidth spelling, and the ASCII form a caller would type after dropping accents. That is 44 inserts.</p>
+<p>Each policy is applied identically at write and at read:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span>P <span style="color:#f92672">=</span> {<span style="color:#e6db74">&#34;raw&#34;</span>: <span style="color:#66d9ef">lambda</span> s: s,
+</span></span><span style="display:flex;"><span>     <span style="color:#e6db74">&#34;nfc&#34;</span>: <span style="color:#66d9ef">lambda</span> s: unicodedata<span style="color:#f92672">.</span>normalize(<span style="color:#e6db74">&#34;NFC&#34;</span>, s),
+</span></span><span style="display:flex;"><span>     <span style="color:#e6db74">&#34;nfkc_casefold&#34;</span>: <span style="color:#66d9ef">lambda</span> s: unicodedata<span style="color:#f92672">.</span>normalize(<span style="color:#e6db74">&#34;NFKC&#34;</span>, s)<span style="color:#f92672">.</span>casefold()}
+</span></span></code></pre></div><p>The table is the shape a naive agent store uses: <code>CREATE TABLE e(id INTEGER PRIMARY KEY, name TEXT, key TEXT UNIQUE)</code>. Two measurements follow from it. First, how many rows survive when the same 11 people arrive through all 44 surfaces. Second, how many of those 44 forms an exact lookup finds when the store holds only the canonical spelling — the realistic case where the agent wrote the name it was given and later asks with whatever the caller typed.</p>
+<p>Everything runs on CPython 3.12.3 with SQLite 3.45.1 and FTS5, no ICU extension, no network, no GPU, in under two seconds. The script, its output, and the method note are in this article&rsquo;s evidence directory: <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-unicode-normalization-entity-split-2026/fixture.py">fixture.py</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-unicode-normalization-entity-split-2026/write_run_2026-12-11.json">write_run_2026-12-11.json</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-unicode-normalization-entity-split-2026/casefold_only_probe_2026-12-11.json">casefold_only_probe_2026-12-11.json</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-unicode-normalization-entity-split-2026/identity_search_key_check_2026-12-11.json">identity_search_key_check_2026-12-11.json</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-unicode-normalization-entity-split-2026/method.md">method.md</a>. The output file is the exact JSON this run printed; the script hash is <code>dd5c62a6…794fe</code>, unchanged from the research run that preceded it.</p>
+<h2 id="measurement-1-44-inserts-three-row-counts">Measurement 1: 44 inserts, three row counts</h2>
+<p>Raw keying produces 36 rows from 44 inserts. NFC produces 31. NFKC plus casefold produces 16.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Policy</th>
+					<th>Rows after 44 inserts</th>
+					<th>Key collisions</th>
+					<th>Entities still split</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>raw (byte-identical)</td>
+					<td>36</td>
+					<td>8</td>
+					<td>11 of 11</td>
+			</tr>
+			<tr>
+					<td>NFC at write and read</td>
+					<td>31</td>
+					<td>13</td>
+					<td>11 of 11</td>
+			</tr>
+			<tr>
+					<td>NFKC + casefold</td>
+					<td>16</td>
+					<td>28</td>
+					<td>6 of 11</td>
+			</tr>
+	</tbody>
+</table>
+<p>The collisions are the only thing preventing a worse outcome: 8 surfaces happened to coincide under raw keying, so the split was already partially masked. One of those eight is itself a false merge: the ASCII spelling of José Álvarez is byte-identical to the separately stored Jose Alvarez, so raw keying splits one person and merges two at the same time. Under NFC, 13 inserts collided — the decomposed spellings snapped onto their precomposed twins — and the row count fell by five. But every single entity still owned more than one key, because NFC does nothing about width, ligature or ASCII respelling. Under NFKC plus casefold, 28 of the 44 inserts collided and six entities still split: José Álvarez, İlker Yılmaz, Müller, ÅNGSTRÖM Labs, 한국어 and Nguyễn Thị Hoa.</p>
+<p>Those six residual splits are not normalization bugs, and that distinction matters. Each of them splits because one of the four surfaces is not an encoding of the name at all: &ldquo;Jose Alvarez&rdquo;, &ldquo;ilker yilmaz&rdquo;, &ldquo;Muller&rdquo;, &ldquo;Angstrom Labs&rdquo;, &ldquo;Korean&rdquo; and &ldquo;Nguyen Thi Hoa&rdquo; are different strings that a caller might reasonably type. Normalization can only unify forms that Unicode itself declares equivalent. It cannot unify a spelling that dropped the accent.</p>
+<h2 id="measurement-2-exact-lookup-over-44-forms">Measurement 2: exact lookup over 44 forms</h2>
+<p>With only the canonical spelling stored, the raw-keyed store finds 19 of the 44 surface forms and silently misses 25. NFC finds 24 and misses 20. NFKC plus casefold finds 39 and misses 5.</p>
+<p>The misses are zero-row results, not errors — the agent gets an empty list and no signal that anything went wrong. Under NFKC plus casefold the five remaining misses are exactly the respellings just listed: <code>ilker yilmaz</code>, <code>Muller</code>, <code>Angstrom Labs</code>, <code>Korean</code>, <code>Nguyen Thi Hoa</code>.</p>
+<p>So normalization buys a great deal and still leaves the caller who types without accents with nothing. That is why a single key cannot be the whole answer, and it is why the fix below has two keys instead of one.</p>
+<h2 id="why-casefold-alone-is-not-enough">Why casefold alone is not enough</h2>
+<p><code>str.casefold()</code> is the aggressive version of lowercasing, and the Python documentation is explicit that it is &ldquo;similar to lowercasing but more aggressive&rdquo; because it &ldquo;is intended to remove all case distinctions&rdquo;, with ß as the canonical example (<a href="https://docs.python.org/3/library/stdtypes.html">docs.python.org/3/library/stdtypes.html</a>). Measured on this host:</p>
+<ul>
+<li><code>'Straße'.casefold()</code> → <code>strasse</code> (7 code points)</li>
+<li><code>'İlker'.casefold()</code> → <code>0x69, 0x307, 0x6c, 0x6b, 0x65, 0x72</code> — that is i followed by a combining dot, not plain i</li>
+<li><code>'ﬁ'.casefold()</code> → <code>fi</code></li>
+<li><code>'Ｑｗｅｎ'.casefold()</code> → <code>ｑｗｅｎ</code>, still fullwidth at U+FF51 and friends</li>
+</ul>
+<p>The Turkish case is the one that matters most in practice. Unicode&rsquo;s default (non-Turkic) case folding maps U+0130 to U+0069 U+0307, and only the locale-specific <code>tr</code> and <code>az</code> rules map it to plain <code>i</code> (<a href="https://www.unicode.org/Public/UCD/latest/ucd/SpecialCasing.txt">SpecialCasing.txt</a>). So <code>'İlker Yılmaz'</code> and the ASCII <code>'ilker yilmaz'</code> remain different strings after casefolding, for two separate reasons: the combining dot above the i, which NFKC does not remove, and the dotless U+0131 inside <code>'Yılmaz'</code>, which no case mapping touches. A store serving Turkish users has to make that choice deliberately rather than inherit the default.</p>
+<p>The width case is the mirror image: casefold does not fold width, because fullwidth letters are a compatibility mapping, not a case mapping. <code>'Ｑｗｅｎ'</code> becomes <code>'qwen'</code> only when NFKC runs first. That is why the working policy is NFKC <em>then</em> casefold, in that order, and why casefold alone would have left the fullwidth surface as a separate row.</p>
+<h2 id="the-host-library-does-not-rescue-you">The host library does not rescue you</h2>
+<p>SQLite&rsquo;s built-in text functions are ASCII-only, and the documentation says so directly: <code>lower(X)</code> converts &ldquo;all ASCII characters to lower case&rdquo;, and &ldquo;the default built-in lower() function works for ASCII characters only. To do case conversions on non-ASCII characters, load the ICU extension&rdquo; (<a href="https://sqlite.org/lang_corefunc.html">sqlite.org/lang_corefunc.html</a>). Measured output from this run&rsquo;s SQLite 3.45.1:</p>
+<ul>
+<li><code>lower('ÉCOLE')</code> → <code>École</code> — the É is untouched, only the ASCII letters moved</li>
+<li><code>lower('İSTANBUL')</code> → <code>İstanbul</code></li>
+<li><code>upper('straße')</code> → <code>STRAßE</code> — ß has no single-character uppercase here</li>
+<li><code>'José' = 'Jose' COLLATE NOCASE</code> → false</li>
+<li><code>'İlker' = 'ilker' COLLATE NOCASE</code> → false</li>
+</ul>
+<p>So <code>lower(name)</code> as an indexed key does not fix any of the accented cases, and <code>COLLATE NOCASE</code> does not fold É, İ or ß. A store that indexes on either one is storing the illusion of a normalized key. Only an ICU build or an application-side NFKC-plus-casefold key changes the outcome.</p>
+<h2 id="the-keyword-index-fails-in-the-other-direction">The keyword index fails in the other direction</h2>
+<p>The same strings that split the identity column merge in the full-text index. FTS5&rsquo;s default tokenizer is <code>unicode61</code>, which is case-insensitive under Unicode 6.1 rules and, by default, &ldquo;diacritics are removed from all Latin script characters&rdquo; so that &ldquo;A&rdquo;, &ldquo;a&rdquo;, &ldquo;À&rdquo;, &ldquo;à&rdquo;, &ldquo;Â&rdquo; and &ldquo;â&rdquo; are all equivalent; <code>remove_diacritics</code> accepts 0, 1 or 2 and defaults to 1 (<a href="https://sqlite.org/fts5.html">sqlite.org/fts5.html</a>).</p>
+<p>The fixture holds eleven canonical names in an FTS5 table — including two genuinely different people, José Álvarez and Jose Alvarez — and queries five strings at both settings:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Query</th>
+					<th>remove_diacritics=1</th>
+					<th>remove_diacritics=0</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>jose</code></td>
+					<td>José Álvarez <strong>and</strong> Jose Alvarez</td>
+					<td>Jose Alvarez</td>
+			</tr>
+			<tr>
+					<td><code>José</code></td>
+					<td>José Álvarez and Jose Alvarez</td>
+					<td>José Álvarez</td>
+			</tr>
+			<tr>
+					<td><code>muller</code></td>
+					<td>Müller</td>
+					<td>(no rows)</td>
+			</tr>
+			<tr>
+					<td><code>strasse</code></td>
+					<td>(no rows)</td>
+					<td>(no rows)</td>
+			</tr>
+			<tr>
+					<td><code>qwen local</code></td>
+					<td>Qwen Local</td>
+					<td>Qwen Local</td>
+			</tr>
+	</tbody>
+</table>
+<p>At the default setting the keyword arm returns the wrong person&rsquo;s facts alongside the right one&rsquo;s, with no indication that two people were merged. At <code>remove_diacritics=0</code> it separates the two Josés correctly — and loses <code>muller</code> entirely, because ü carries a diacritic that is no longer folded. <code>strasse</code> returns nothing at either setting: ß is not a diacritic, so <code>unicode61</code> never folds it to &ldquo;ss&rdquo;, and the canonical row is &ldquo;Straße GmbH&rdquo;. A German customer searching for the ASCII spelling of a company name gets an empty result while the identity column, under NFKC plus casefold, holds <code>strasse gmbh</code> and matches fine.</p>
+<p>One table, two keys, two opposite errors. That is the strongest argument against trying to make a single folded string serve both purposes — and it is the assumption that semantic-dedupe designs inherit when they treat a stored name as stable, as the <a href="https://baeseokjae.github.io/posts/mem0-agent-memory-guide-2026/">mem0 architecture guide</a> describes for ADD/UPDATE/DELETE resolution.</p>
+<h2 id="the-fix-display-identity-search">The fix: display, identity, search</h2>
+<p>Three strings, three policies, one row:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span><span style="color:#f92672">import</span> unicodedata
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">def</span> <span style="color:#a6e22e">display</span>(s):                      <span style="color:#75715e"># what a human reads; never rewritten</span>
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">return</span> s
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">def</span> <span style="color:#a6e22e">identity</span>(s):                     <span style="color:#75715e"># UNIQUE key and exact lookups; equals only true equivalents</span>
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">return</span> unicodedata<span style="color:#f92672">.</span>normalize(<span style="color:#e6db74">&#34;NFKC&#34;</span>, s)<span style="color:#f92672">.</span>casefold()
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">def</span> <span style="color:#a6e22e">search_key</span>(s):                   <span style="color:#75715e"># keyword index only; deliberately merges accented spellings</span>
+</span></span><span style="display:flex;"><span>    folded <span style="color:#f92672">=</span> unicodedata<span style="color:#f92672">.</span>normalize(<span style="color:#e6db74">&#34;NFKD&#34;</span>, s)<span style="color:#f92672">.</span>casefold()
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">return</span> <span style="color:#e6db74">&#34;&#34;</span><span style="color:#f92672">.</span>join(c <span style="color:#66d9ef">for</span> c <span style="color:#f92672">in</span> folded <span style="color:#66d9ef">if</span> <span style="color:#f92672">not</span> unicodedata<span style="color:#f92672">.</span>combining(c))
+</span></span></code></pre></div><p><code>identity()</code> is what the <code>UNIQUE</code> constraint and the point lookup use. It folds NFD onto NFC, width onto ASCII, the ligature onto its letters and ß onto ss, so the three encoding surfaces of José Álvarez — canonical, decomposed and fullwidth — collapse to one key. It deliberately keeps accent marks, so the ASCII respelling and José remain two keys, and José and the separate person Jose Alvarez stay apart: the safe direction, because a false split loses a link while a false merge attributes one person&rsquo;s facts to another.</p>
+<p><code>search_key()</code> is the only place that throws accents away. It is used for the FTS table and nothing else, and its output must never be an identity: <code>jose alvarez</code> is legitimately ambiguous. When a query hits two identities through the search key, return both and let the ranking or the user disambiguate; do not collapse them at write time.</p>
+<p><code>display()</code> stays exactly as received. Rewriting it to the folded form would trade a silent retrieval failure for visible data loss — the failure condition that would have killed this article, and the reason the three functions exist separately.</p>
+<p>The one policy decision left is the ASCII respelling. Under <code>identity()</code> alone, five of the 44 surface forms still miss, <code>ilker yilmaz</code> among them. Running the same 44 forms through <code>search_key()</code> raises the hit count to 42: <code>Muller</code>, <code>Angstrom Labs</code> and <code>Nguyen Thi Hoa</code> now resolve. Two still do not, and both are instructive. <code>Korean</code> is a different word for the entity, not a spelling of it, and no key bridges that. <code>ilker yilmaz</code> fails for a subtler reason: Turkish has two i&rsquo;s, <code>'Yılmaz'</code> contains dotless U+0131, and a combining-mark filter does not touch it, so <code>search_key('İlker Yılmaz')</code> is <code>ilker yılmaz</code>. If your product needs that lookup, map U+0131 to <code>i</code> on the search key explicitly — where the merge is visible and testable — never on the identity key, where it would erase the distinction between two real people.</p>
+<h2 id="the-assertion-to-add-to-ci">The assertion to add to CI</h2>
+<p>The regression test is small and it is the part most stores skip: write a name in every surface form the stack actually produces, then assert one row and one hit per form.</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span>forms <span style="color:#f92672">=</span> [canonical, unicodedata<span style="color:#f92672">.</span>normalize(<span style="color:#e6db74">&#34;NFD&#34;</span>, canonical), fullwidth(canonical), ascii_spelling]
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">assert</span> store<span style="color:#f92672">.</span>ingest_all(forms) <span style="color:#f92672">==</span> <span style="color:#ae81ff">1</span>
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">assert</span> all(store<span style="color:#f92672">.</span>lookup_identity(f) <span style="color:#f92672">==</span> row_id <span style="color:#66d9ef">for</span> f <span style="color:#f92672">in</span> forms)
+</span></span></code></pre></div><p>Run it with the fixtures that matter to you — a decomposed path, a fullwidth paste, a Turkish İ, a German ß, a Korean name — not with ASCII placeholders. The check catches a regression in one line, and it fails loudly the day someone swaps <code>identity()</code> for <code>lower()</code>.</p>
+<h2 id="what-this-fixture-does-not-measure">What this fixture does not measure</h2>
+<p>All numbers come from one deterministic fixture of 11 entities and 44 inserts, one replication per cell, on one host with CPython 3.12.3 and SQLite 3.45.1. It is not a survey of other databases, ICU-collated stores, Postgres <code>citext</code>, or embedding behaviour — no vector was computed, by design. The decomposed-filename producer is verified for HFS Plus only; APFS was not tested here. The ASCII surface of a name is a genuine ambiguity, not only an encoding artefact, which is exactly why it belongs on the search key rather than the identity key.</p>
+<p>Finally, this is an editorial experiment, not a demand-backed article. A term scan of the retained search-console rows available for this site (400 of 443 Google rows and 400 of 2,600 Bing rows) found no query containing unicode, normalization, NFC, NFD, NFKC, casefold or diacritic. Nothing here is presented as a volume or traffic claim.</p>
+<p>If retrieval failure is your problem, the key is only the first gate. After identity resolves, a similarity threshold can still drop a constraint (<a href="https://baeseokjae.github.io/posts/agent-memory-similarity-threshold-drops-constraints-2026/">agent-memory-similarity-threshold-drops-constraints-2026</a>), deletion can still lie about what it removed (<a href="https://baeseokjae.github.io/posts/agent-memory-delete-semantics-test-2026/">agent-memory-delete-semantics-test-2026</a>), and a monolingual embedder can return the wrong language&rsquo;s fact at 0.99 similarity (<a href="https://baeseokjae.github.io/posts/agent-memory-multilingual-recall-collapse-2026/">agent-memory-multilingual-recall-collapse-2026</a>). This piece starts one layer earlier than all of them: the bytes decode, the strings are valid UTF-8, and they are still not equal. The byte-level sibling — outputs that fail to decode at all — is covered in <a href="https://baeseokjae.github.io/posts/agent-tool-output-invalid-utf8-2026/">agent-tool-output-invalid-utf8-2026</a>.</p>
+<h2 id="check-your-own-store-this-week">Check your own store this week</h2>
+<p>Four queries, no instrumentation required. Compare <code>SELECT COUNT(*)</code> against <code>SELECT COUNT(DISTINCT identity_key)</code> for the same table — the gap is your split rate. Look up one known person using the NFD form of their name. Search the keyword index for an ASCII spelling of an accented name and see how many distinct identities come back. Then try <code>SELECT lower('ÉCOLE')</code> on your own SQLite build and confirm whether you are relying on a function that never folded anything.</p>
+]]></content:encoded></item></channel></rss>
