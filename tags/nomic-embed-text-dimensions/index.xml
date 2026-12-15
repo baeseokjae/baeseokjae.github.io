@@ -1,4 +1,367 @@
-<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Nomic Embed Text Dimensions on RockB</title><link>https://baeseokjae.github.io/tags/nomic-embed-text-dimensions/</link><description>Recent content in Nomic Embed Text Dimensions on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Sat, 21 Nov 2026 16:17:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/nomic-embed-text-dimensions/index.xml" rel="self" type="application/rss+xml"/><item><title>Ollama dimensions for Agent Memory: What Cutting Vector Width Costs in Recall</title><link>https://baeseokjae.github.io/posts/agent-memory-embedding-dimensions-recall-curve-2026/</link><pubDate>Sat, 21 Nov 2026 15:40:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-memory-embedding-dimensions-recall-curve-2026/</guid><description>Measured on Ollama 0.20.3: the dimensions option returns normalise(full[:d]), and cutting 384 to 128 dims costs 1.7 points recall@5 in a 50-fact store but 10.0 points at 800 facts. Fixture, scripts and raw rows published.</description><content:encoded><![CDATA[<p>Your agent memory table has become the biggest thing you own. The embedding model is small, the code is small, but a million stored vectors at 384 float32 dimensions is 1.5 GB of payload before any index overhead, and Ollama&rsquo;s embed API exposes a <code>dimensions</code> option that looks like a free discount: ask for 128 instead of 384 and the payload drops to one third.</p>
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Nomic Embed Text Dimensions on RockB</title><link>https://baeseokjae.github.io/tags/nomic-embed-text-dimensions/</link><description>Recent content in Nomic Embed Text Dimensions on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Sat, 12 Dec 2026 01:19:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/nomic-embed-text-dimensions/index.xml" rel="self" type="application/rss+xml"/><item><title>Half the Bytes, Different Neighbours: What Quantizing Agent Memory Embeddings Costs</title><link>https://baeseokjae.github.io/posts/agent-memory-embedding-quantization-recall-2026/</link><pubDate>Sat, 12 Dec 2026 00:55:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-memory-embedding-quantization-recall-2026/</guid><description>A 300-fact, 40-query fixture on three installed embedders: float16 reordered nothing on any encoder, int8 reordered three neighbours on one, and 1-bit binary dropped recall@5 by 4, 3 and 2 queries, which an exact top-20 rerank restored — at 96 or 48 bytes per vector instead of 3,072 or 1,536. Harness and per-query results published.</description><content:encoded><![CDATA[<p>A memory store with 300,000 facts and 768-dimension vectors holds about 900 MB of float32 payload before any index. That number is the reason teams reach for <a href="https://github.com/asg017/sqlite-vec">sqlite-vec</a>, which advertises that you can &ldquo;store and query float, int8, and binary vectors in vec0 virtual tables&rdquo;, or for an int8 BLOB column, or for a float16 migration. Each option cuts the vector payload by 2x, 4x or 32x, and each one rewrites the numbers your retrieval depends on.</p>
+<p>The migration is quiet. The row count matches, the spot checks return the expected fact, nothing logs an error. What changes is which of two near-identical facts wins a close comparison — and those close comparisons are the entire reason a memory store exists. This article measures that cost on one machine, with the encoder, the text, the query set and the top-k held fixed, so the only variable is how the vector is stored.</p>
+<p>The short version, from the run described below:</p>
+<ul>
+<li>Per-vector <strong>float16 matched float32 exactly</strong> — no target-rank change and no top-1 change on any of the 40 queries, on all three encoders — at half the bytes. <strong>int8 matched float32 on two encoders and reordered three of 40 queries on the third</strong> (<code>snowflake-arctic-embed:33m</code>: recall@5 37 to 38, mean rank 2.525 to 2.550) at a quarter of the bytes. On this fixture neither arm changed a single top-1 answer.</li>
+<li>1-bit sign quantization with Hamming ranking is the only arm with a measurable cost: recall@5 fell from 36 to 32 of 40, 40 to 37 and 37 to 35 on the three encoders, at 96 or 48 bytes per vector.</li>
+<li>Those losses were not only near ties. Most were candidates that float32 already ranked third to fifth, so &ldquo;binary quantization only breaks coin-flip decisions&rdquo; is wrong here.</li>
+<li>An exact float32 rerank of the 20 nearest binary candidates restored the float32 recall@5 count on all three encoders, but it requires keeping the float32 vectors: the saving applies to the searchable index, not the whole table.</li>
+</ul>
+<h2 id="what-the-fixture-measures">What the fixture measures</h2>
+<p>The fixture is 300 synthetic facts built from 10 components × 10 environments × 3 near-identical variants, for example &ldquo;In the staging environment the ingest worker is configured with batch size 512&rdquo; plus two paraphrases. The query set is 40 questions, one per component × environment pair, each with exactly one planted target. Every query competes against 2 near-duplicate facts, 27 same-topic facts and 270 different-topic facts, so the distractor set has three difficulty bands rather than one.</p>
+<p>That design sets the ceiling for recall@1. Because three facts carry each planted answer, the best possible recall@1 is about one third: the scorer cannot know which replica the query &ldquo;meant&rdquo;. All three encoders scored 14/40 at float32, close to that ceiling, so recall@1 and top-1 identity carry little information here and recall@5 is the cell that matters.</p>
+<p>Three embedders were already installed and were used as they were: <code>nomic-embed-text:latest</code> (768 dims, digest <code>0a109f42…</code>), <code>all-minilm:latest</code> (384 dims, digest <code>1b226e28…</code>) and <code>snowflake-arctic-embed:33m</code> (384 dims, digest <code>e8db0186…</code>). Embedding went through the local Ollama <a href="https://docs.ollama.com/api/embed"><code>/api/embed</code></a> endpoint documented as creating &ldquo;vector embeddings representing the input text&rdquo; and returning them under <code>embeddings</code>; the server was 0.40.21 on loopback, no hosted API and no paid tool.</p>
+<p>Four storage arms and one recovery stage:</p>
+<ul>
+<li><strong>float32</strong> — the baseline. Exact cosine on the full vectors, deterministic full sort.</li>
+<li><strong>int8</strong> — symmetric per-vector scaling: <code>q_i = round(v_i / max|v| × 127)</code>, then cosine on the dequantized <code>q_i × max|v| / 127</code>. Query vectors are quantized the same way, because a store that quantizes only the index is not the trade being evaluated.</li>
+<li><strong>float16</strong> — each component packed and unpacked with IEEE half precision (<code>struct</code> format <code>e</code>), then exact cosine.</li>
+<li><strong>1-bit binary</strong> — one sign bit per component, 8 components per byte, ranked by Hamming distance with ties broken by ascending fact id. Query vectors are sign-quantized too.</li>
+<li><strong>1-bit + rerank</strong> — the same binary candidate generation, then exact float32 cosine over the 20 nearest candidates; everything beyond rank 20 keeps its Hamming order.</li>
+</ul>
+<p>Determinism was checked before any arm was trusted: one fact text was embedded three times per encoder, and the three vectors were byte-identical with a maximum absolute component difference of 0.0 and unit norms. The total run took 363.33 s, of which <code>nomic-embed-text</code> alone took 235.41 s on this CPU-only host, so the timings are indicative and not a serving benchmark.</p>
+<h2 id="what-the-bytes-actually-are">What the bytes actually are</h2>
+<p>Byte counts are the point of the exercise, so they should be stated in the same units the storage engine uses. In SQLite, the <a href="https://www.sqlite.org/datatype3.html">REAL storage class</a> is &ldquo;a floating point value, stored as an 8-byte IEEE floating point number&rdquo;, while a BLOB is &ldquo;a blob of data, stored exactly as it was input&rdquo;. A packed float32 or int8 vector therefore belongs in a BLOB, not a REAL column; the 4-bytes-per-component figure below is the vector payload convention that sqlite-vec and most stores use, not SQLite&rsquo;s native REAL width.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Arm</th>
+					<th>Bits per component</th>
+					<th>768-dim vector</th>
+					<th>300 facts at 768 dims</th>
+					<th>384-dim vector</th>
+					<th>300 facts at 384 dims</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>float32</td>
+					<td>32</td>
+					<td>3,072 B</td>
+					<td>921,600 B</td>
+					<td>1,536 B</td>
+					<td>460,800 B</td>
+			</tr>
+			<tr>
+					<td>float16</td>
+					<td>16</td>
+					<td>1,536 B</td>
+					<td>460,800 B</td>
+					<td>768 B</td>
+					<td>230,400 B</td>
+			</tr>
+			<tr>
+					<td>int8</td>
+					<td>8</td>
+					<td>768 B</td>
+					<td>230,400 B</td>
+					<td>384 B</td>
+					<td>115,200 B</td>
+			</tr>
+			<tr>
+					<td>1-bit</td>
+					<td>1</td>
+					<td>96 B</td>
+					<td>28,800 B</td>
+					<td>48 B</td>
+					<td>14,400 B</td>
+			</tr>
+	</tbody>
+</table>
+<p>The 768-dim float32 vector is the 3 KB per fact from the storage estimate above; multiplying per-vector payload by fact count is the whole arithmetic, and at 300,000 facts the same multiplication gives roughly 922 MB for float32, 230 MB for int8 and 29 MB for binary. Those are payload figures on 300 vectors scaled up, not a disk benchmark, and they exclude index structures, row overhead and the original text.</p>
+<h2 id="the-measured-matrix">The measured matrix</h2>
+<p>Ranking quality per encoder and arm. &ldquo;Rank changed&rdquo; counts queries whose target rank differs from the float32 rank in either direction; &ldquo;top-1 changed&rdquo; counts queries whose winning fact id differs from the float32 winner. Both are out of 40.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Encoder</th>
+					<th>Arm</th>
+					<th>R@1</th>
+					<th>R@5</th>
+					<th>Mean rank</th>
+					<th>Rank changed</th>
+					<th>Top-1 changed</th>
+					<th>Bytes/vector</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>nomic-embed-text (768)</td>
+					<td>float32</td>
+					<td>14</td>
+					<td>36</td>
+					<td>3.050</td>
+					<td>—</td>
+					<td>—</td>
+					<td>3,072</td>
+			</tr>
+			<tr>
+					<td>nomic-embed-text (768)</td>
+					<td>int8</td>
+					<td>14</td>
+					<td>36</td>
+					<td>3.050</td>
+					<td>0</td>
+					<td>0</td>
+					<td>768</td>
+			</tr>
+			<tr>
+					<td>nomic-embed-text (768)</td>
+					<td>float16</td>
+					<td>14</td>
+					<td>36</td>
+					<td>3.050</td>
+					<td>0</td>
+					<td>0</td>
+					<td>1,536</td>
+			</tr>
+			<tr>
+					<td>nomic-embed-text (768)</td>
+					<td>1-bit</td>
+					<td>14</td>
+					<td>32</td>
+					<td>3.450</td>
+					<td>13 (9 worse, 4 better)</td>
+					<td>0</td>
+					<td>96</td>
+			</tr>
+			<tr>
+					<td>nomic-embed-text (768)</td>
+					<td>1-bit + rerank</td>
+					<td>14</td>
+					<td>36</td>
+					<td>3.050</td>
+					<td>0</td>
+					<td>0</td>
+					<td>96</td>
+			</tr>
+			<tr>
+					<td>all-minilm (384)</td>
+					<td>float32</td>
+					<td>14</td>
+					<td>40</td>
+					<td>2.075</td>
+					<td>—</td>
+					<td>—</td>
+					<td>1,536</td>
+			</tr>
+			<tr>
+					<td>all-minilm (384)</td>
+					<td>int8</td>
+					<td>14</td>
+					<td>40</td>
+					<td>2.075</td>
+					<td>0</td>
+					<td>0</td>
+					<td>384</td>
+			</tr>
+			<tr>
+					<td>all-minilm (384)</td>
+					<td>float16</td>
+					<td>14</td>
+					<td>40</td>
+					<td>2.075</td>
+					<td>0</td>
+					<td>0</td>
+					<td>768</td>
+			</tr>
+			<tr>
+					<td>all-minilm (384)</td>
+					<td>1-bit</td>
+					<td>11</td>
+					<td>37</td>
+					<td>2.675</td>
+					<td>16 (14 worse, 2 better)</td>
+					<td>10</td>
+					<td>48</td>
+			</tr>
+			<tr>
+					<td>all-minilm (384)</td>
+					<td>1-bit + rerank</td>
+					<td>14</td>
+					<td>40</td>
+					<td>2.075</td>
+					<td>0</td>
+					<td>0</td>
+					<td>48</td>
+			</tr>
+			<tr>
+					<td>snowflake-arctic-embed:33m (384)</td>
+					<td>float32</td>
+					<td>14</td>
+					<td>37</td>
+					<td>2.525</td>
+					<td>—</td>
+					<td>—</td>
+					<td>1,536</td>
+			</tr>
+			<tr>
+					<td>snowflake-arctic-embed:33m (384)</td>
+					<td>int8</td>
+					<td>14</td>
+					<td>38</td>
+					<td>2.550</td>
+					<td>3 (2 worse, 1 better)</td>
+					<td>0</td>
+					<td>384</td>
+			</tr>
+			<tr>
+					<td>snowflake-arctic-embed:33m (384)</td>
+					<td>float16</td>
+					<td>14</td>
+					<td>37</td>
+					<td>2.525</td>
+					<td>0</td>
+					<td>0</td>
+					<td>768</td>
+			</tr>
+			<tr>
+					<td>snowflake-arctic-embed:33m (384)</td>
+					<td>1-bit</td>
+					<td>11</td>
+					<td>35</td>
+					<td>3.825</td>
+					<td>17 (16 worse, 1 better)</td>
+					<td>10</td>
+					<td>48</td>
+			</tr>
+			<tr>
+					<td>snowflake-arctic-embed:33m (384)</td>
+					<td>1-bit + rerank</td>
+					<td>14</td>
+					<td>37</td>
+					<td>2.975</td>
+					<td>1 (worse)</td>
+					<td>0</td>
+					<td>48</td>
+			</tr>
+	</tbody>
+</table>
+<p>The rows that matter for a migration decision are the int8 and float16 ones, because those are the two options that keep a continuous score. On <code>nomic-embed-text</code> and <code>all-minilm</code>, int8 changed nothing: not the target rank, not the winner, not the mean. On <code>snowflake-arctic-embed:33m</code>, three queries moved — two targets slipped from rank 3 to rank 4 and one climbed from 6 to 5 — which raised recall@5 from 37 to 38 and shifted the mean rank from 2.525 to 2.550. A quarter of the bytes, three reordered neighbours out of 40, net recall unchanged.</p>
+<p>That is a null result, and it deserves to be reported as one rather than dressed up. Four explanations are consistent with it, and only one is about the encoders being robust. The facts are short, single-sentence, template-like strings, which makes them easy to separate; each int8 vector still keeps 8 bits per component with a per-vector scale, so the quantization error is small relative to the score gaps this fixture produces; both the store and the query were quantized consistently, which removes a common mismatch; and 40 queries is a coarse instrument. None of that transfers automatically to long, mixed prose with hundreds of thousands of facts, where the gap between the right fact and its neighbours narrows. The honest claim is &ldquo;no measured ranking cost on this fixture&rdquo;, not &ldquo;int8 is free&rdquo;.</p>
+<h2 id="where-binary-changes-the-neighbours">Where binary changes the neighbours</h2>
+<p>The 1-bit arm is the one that costs recall, and the cost is larger than a rounding story would predict. Nine queries lost recall@5 outright. The table lists each one with the target&rsquo;s float32 rank and the float32 cosine margin (target score minus best non-target score) so the reader can see whether the miss was a coin flip or a comfortable answer.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Encoder</th>
+					<th>Query</th>
+					<th>Target</th>
+					<th>Float32 rank</th>
+					<th>Float32 margin</th>
+					<th>1-bit rank</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>nomic-embed-text</td>
+					<td>Q01</td>
+					<td>F101</td>
+					<td>5</td>
+					<td>−0.0386</td>
+					<td>6</td>
+			</tr>
+			<tr>
+					<td>nomic-embed-text</td>
+					<td>Q04</td>
+					<td>F110</td>
+					<td>3</td>
+					<td>−0.0480</td>
+					<td>12</td>
+			</tr>
+			<tr>
+					<td>nomic-embed-text</td>
+					<td>Q05</td>
+					<td>F211</td>
+					<td>5</td>
+					<td>−0.0633</td>
+					<td>11</td>
+			</tr>
+			<tr>
+					<td>nomic-embed-text</td>
+					<td>Q20</td>
+					<td>F250</td>
+					<td>3</td>
+					<td>−0.0382</td>
+					<td>8</td>
+			</tr>
+			<tr>
+					<td>all-minilm</td>
+					<td>Q25</td>
+					<td>F161</td>
+					<td>5</td>
+					<td>−0.0261</td>
+					<td>9</td>
+			</tr>
+			<tr>
+					<td>all-minilm</td>
+					<td>Q30</td>
+					<td>F072</td>
+					<td>4</td>
+					<td>−0.0330</td>
+					<td>9</td>
+			</tr>
+			<tr>
+					<td>all-minilm</td>
+					<td>Q37</td>
+					<td>F191</td>
+					<td>1</td>
+					<td>+0.0100</td>
+					<td>7</td>
+			</tr>
+			<tr>
+					<td>snowflake-arctic-embed:33m</td>
+					<td>Q29</td>
+					<td>F271</td>
+					<td>3</td>
+					<td>−0.0196</td>
+					<td>8</td>
+			</tr>
+			<tr>
+					<td>snowflake-arctic-embed:33m</td>
+					<td>Q32</td>
+					<td>F280</td>
+					<td>3</td>
+					<td>−0.0162</td>
+					<td>7</td>
+			</tr>
+	</tbody>
+</table>
+<p>Only one of the nine was a top-1 decision at float32: <code>all-minilm</code> Q37, where the target led by 0.010 and fell to rank 7. The other eight were candidates float32 had already placed third to fifth, behind a better-scoring neighbour, and binary pushed them out of the top 5 entirely. The worst case in the run was <code>snowflake-arctic-embed:33m</code> Q37, where the target sat at float32 rank 6 and fell to rank 24, outside any reasonable candidate pool.</p>
+<p>Top-1 identity moved on 10 of 40 queries for <code>all-minilm</code> and 10 of 40 for <code>snowflake-arctic-embed:33m</code>, and on none for <code>nomic-embed-text</code>, whose target ranks moved without the winner changing. Across the 20 queries whose winner changed, the winner&rsquo;s float32 margin over the target ran from −0.022 to +0.033 (equivalently, the target trailed the winner by up to 0.033 and led it by up to 0.022), and 7 of the 20 were exact 0.000 ties between a fact and one of its near-identical replicas. So the top-1 changes are genuinely close calls — but the recall@5 losses are not, and a post-migration check that only inspects confident answers would miss most of the damage.</p>
+<p>The Hamming ranking explains part of the shape. Sign quantization throws away magnitude, many candidates land on the same distance, and the tie-break used here is the fact id. A production binary index will have its own tie-break, so the exact ranks in this table are a property of this implementation as much as of the precision. What transfers is the direction and the size: two to four queries out of 40 lost recall@5, with misses reaching rank 9 and rank 24.</p>
+<h2 id="an-exact-rerank-gets-the-count-back-not-the-free-lunch">An exact rerank gets the count back, not the free lunch</h2>
+<p>Re-scoring the 20 nearest binary candidates with full float32 cosine restored the float32 recall@5 count on all three encoders — 36, 40 and 37 of 40 — and restored recall@1 to 14. On <code>nomic-embed-text</code> and <code>all-minilm</code> the reranked ordering matched float32 on every query, including the mean rank. On <code>snowflake-arctic-embed:33m</code> one query did not recover: Q37&rsquo;s target was at binary rank 24, outside the 20-candidate pool, so the rerank could not see it and the mean rank settled at 2.975 against float32&rsquo;s 2.525.</p>
+<p>Two operational consequences follow, and they are the reason this section is not a happy ending.</p>
+<p>First, the rerank needs the full-precision vectors. A 96-byte or 48-byte index is a candidate generator, not a replacement store; if you delete the float32 column to save space, you have deleted the data the rerank scores. The byte saving applies to the searchable index, and the total table keeps both representations.</p>
+<p>Second, candidate pool size is a recall parameter. A 20-candidate pool recovered both <code>snowflake-arctic-embed:33m</code> recall@5 misses and could not recover Q37, whose target had fallen to binary rank 24. If your fact distribution produces deeper Hamming tails than this fixture, the pool has to be sized against a measured tail, not against a rule of thumb.</p>
+<h2 id="the-decision-rule">The decision rule</h2>
+<p>In the order I would try them, given this evidence:</p>
+<p><strong>Keep float32 when the store is small or the recall budget is tight.</strong> At a few tens of thousands of vectors the payload is not the constraint, and the only arm with a measured ranking cost is also the only arm that needs a rerank to recover it. The other levers in this cluster are worth checking first: <a href="/posts/agent-memory-embedding-dimensions-recall-curve-2026/">cutting vector width</a> changes what the encoder computed, and <a href="/posts/agent-memory-embedding-swap-recall-2026/">swapping the encoder</a> changes the geometry entirely, while quantization only changes the last few bits of the same vector.</p>
+<p><strong>Use int8 if the bytes are the problem, and verify it on your own distribution.</strong> Here it was free in ranking terms at a quarter of the payload, on three encoders, with both sides quantized. Re-run the same query set before and after the migration on a sample of your real facts and count target-rank changes, not just recall@5; the failure mode is a reordering you will not notice from aggregate recall.</p>
+<p><strong>Use binary only behind an exact rerank.</strong> As a standalone scorer it lost recall@5 on every encoder tested. As a candidate generator in front of a float32 rescore it recovered the counts at 96 or 48 bytes per vector of index. Size the candidate pool from a measured tail, and keep the full vectors.</p>
+<p>Whichever path you take, measure per encoder. The three models here did not fail by the same amount: one lost no top-1 answers to binary, the other two lost ten each, and int8 was a no-op on two encoders and a three-query shuffle on the third. A quantization result for one embedding model is not a prior for another.</p>
+<p>Once the neighbour set is stable, the next cost is prompt budget: how many of these facts you can afford to put in context is a separate measurement in <a href="/posts/agent-memory-retrieval-context-budget-2026/">what top-k costs in tokens</a>, and the truncation failure that can masquerade as precision loss is covered in <a href="/posts/local-embedding-context-ceiling-2026/">the context ceiling experiment</a>. For the overall layout of a memory system, the <a href="/posts/agent-memory-architecture-guide-2026/">architecture guide</a> is the hub.</p>
+<h2 id="reproduce-it">Reproduce it</h2>
+<p>Everything below ran on one host against a loopback Ollama, with no hosted API and no paid tooling. The harness rebuilds the fixture from its fixed fact tables — 10 components × 10 environments, plus two paraphrase replicas per fact — and re-embeds it; seed 20261212 is recorded in the output as run metadata rather than driving a sample, and the per-query record is the raw output of the run.</p>
+<ul>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-embedding-quantization-recall-2026/harness.py">harness.py</a> — fixture generator, <code>/api/embed</code> client, the three quantizers and the Hamming/rerank scorer</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-embedding-quantization-recall-2026/results.json">results.json</a> — per encoder and arm: every query&rsquo;s target rank, target score, best distractor and score, margin, byte counts and determinism probe</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-embedding-quantization-recall-2026/runtime_probe.json">runtime_probe.json</a> — the installed model digests, widths and Ollama version captured after the run</li>
+</ul>
+<p>The environment, so the scope is checkable: Ollama 0.40.21 on a CPU-only Linux host, <code>nomic-embed-text:latest</code> digest <code>0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f</code> (137M parameters, F16, 768 dims), <code>all-minilm:latest</code> digest <code>1b226e2802dbb772b5fc32a58f103ca1804ef7501331012de126ab22f67475ef</code> (23M, F16, 384 dims) and <code>snowflake-arctic-embed:33m</code> digest <code>e8db018629b498a0a1a2eadbe8ab29477c1d7c4b6ba8ff2a69b0a6ed193713be</code> (33M, F16, 384 dims). The <a href="https://huggingface.co/nomic-ai/nomic-embed-text-v1.5">nomic-embed-text-v1.5 model card</a> lists the 768-dimension default and the shorter matryoshka widths. The harness embedded raw text for all three encoders, so no task prefix was applied to any of them; any prefix-related effect is outside this measurement, and the arm-to-arm comparison is unaffected because every arm saw identical text. The float32 vectors themselves were not persisted; because three repeats of one text returned byte-identical output and the fixture is rebuilt from fixed tables, rerunning the harness on the same model digests regenerates the same vectors.</p>
+<h2 id="limits">Limits</h2>
+<ul>
+<li>One CPU-only host, one run, 300 facts and 40 queries. A controlled editorial experiment, not an MTEB-style benchmark and not a vendor evaluation.</li>
+<li>Template-generated, single-sentence facts are easier to separate than real notes, so absolute recall is optimistic and the int8/float16 null result is the most likely thing to change on real prose.</li>
+<li>Recall@1 is capped near one third by the three-replica design, so it is reported but not interpreted; recall@5 and mean target rank carry the comparison.</li>
+<li>Query vectors were quantized along with stored vectors in the int8, float16 and binary arms. A store that keeps queries at float32 would see a smaller perturbation, and this run did not measure that variant.</li>
+<li>The binary arm&rsquo;s exact ranks depend on the fact-id tie-break used for equal Hamming distances; the direction and size of the loss are the transferable part.</li>
+<li>300,000-fact and megabyte figures are arithmetic on 300 measured vectors, not a disk benchmark, and exclude index overhead, row storage and the original text.</li>
+<li>No product-scale store, no ANN index and no GPU serving were measured. The 363 s total embedding time is a property of this host, not a latency claim.</li>
+</ul>
+<p>The takeaway I would act on: cut precision only after you have re-run your own query set against your own facts, count rank changes rather than aggregate recall, and treat binary as a candidate generator that needs the float32 vectors behind it — not as a smaller store.</p>
+]]></content:encoded></item><item><title>Ollama dimensions for Agent Memory: What Cutting Vector Width Costs in Recall</title><link>https://baeseokjae.github.io/posts/agent-memory-embedding-dimensions-recall-curve-2026/</link><pubDate>Sat, 21 Nov 2026 15:40:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-memory-embedding-dimensions-recall-curve-2026/</guid><description>Measured on Ollama 0.20.3: the dimensions option returns normalise(full[:d]), and cutting 384 to 128 dims costs 1.7 points recall@5 in a 50-fact store but 10.0 points at 800 facts. Fixture, scripts and raw rows published.</description><content:encoded><![CDATA[<p>Your agent memory table has become the biggest thing you own. The embedding model is small, the code is small, but a million stored vectors at 384 float32 dimensions is 1.5 GB of payload before any index overhead, and Ollama&rsquo;s embed API exposes a <code>dimensions</code> option that looks like a free discount: ask for 128 instead of 384 and the payload drops to one third.</p>
 <p>The discount is real. The question is what it does to retrieval, and the documentation does not answer it. The embed API reference declares the parameter in a single line — &ldquo;Number of dimensions to generate embeddings for&rdquo; — and says nothing about how the shorter vector is produced. If your agent memory is full of near-duplicate facts (the same preference restated four ways, the same project detail rephrased across sessions), the shorter vector is exactly where those paraphrases start colliding, and the failure mode is silent: the wrong paraphrase wins the top-k, and only questions that need one specific variant come back wrong.</p>
 <p>This article answers that with two measurements made on one machine. First, what the option actually computes. Second, what it costs, as a curve over (vector width × index size) rather than a single number.</p>
 <p>The short version:</p>
