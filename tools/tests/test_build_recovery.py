@@ -102,3 +102,23 @@ class LiveVerificationTests(unittest.TestCase):
 
 
 if __name__=='__main__':unittest.main()
+
+
+class PagesLagTests(unittest.TestCase):
+    def test_late_pages_still_needs_positive_verification(self):
+        proof = {'status': 'verified'}
+        with patch.object(verify_deployed, 'verify_once', side_effect=[
+                verify_deployed.GateError('Pages is not built'), proof]) as verify, \
+             patch('time.monotonic', side_effect=[0, 650]), patch('time.sleep') as delay:
+            self.assertIs(verify_deployed.wait_for_publication('r','sha',Path('.'),['post'],[]), proof)
+            self.assertEqual(verify.call_count, 2)
+            delay.assert_called_once_with(30)
+
+    def test_fails_closed_on_timeout_or_superseded_source(self):
+        for exc, expected in [(verify_deployed.GateError('not live'), SystemExit),
+                              (RuntimeError('Superseded source'), RuntimeError)]:
+            with patch.object(verify_deployed, 'verify_once', side_effect=exc), \
+                 patch('time.monotonic', side_effect=[0, 2701]), patch('time.sleep') as delay:
+                with self.assertRaises(expected):
+                    verify_deployed.wait_for_publication('r','sha',Path('.'),['post'],[])
+                delay.assert_not_called()

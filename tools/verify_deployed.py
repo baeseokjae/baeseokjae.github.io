@@ -39,6 +39,19 @@ def verify_once(repo, commit, rendered, slugs, paths=()):
     return {'status':'verified','source_commit':commit,'pages_commit':current,'slugs':verified,'seo_pages':seo}
 
 
+def wait_for_publication(repo, commit, rendered, slugs, paths, *, timeout=2700):
+    """Allow for asynchronous Pages builds while keeping the controller's 2h bound."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return verify_once(repo, commit, rendered, slugs, paths)
+        except (GateError, OSError, subprocess.SubprocessError) as exc:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise SystemExit('Public verification deadline reached: ' + str(exc)) from exc
+            time.sleep(min(30, remaining))
+
+
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--repo',required=True);p.add_argument('--commit',required=True)
     p.add_argument('--rendered',type=Path,default=Path('public'));p.add_argument('--output',type=Path,required=True)
@@ -52,11 +65,5 @@ if __name__=='__main__':
     if set(changes)&{'.hugo-build.json','.github/workflows/deploy.yml','hugo.toml','assets/css/extended/code-blocks.css'}:
         slugs.add('toolreplay-agent-tool-call-audit-2026')
     paths=selected_paths(args.rendered.parent, args.rendered, changes)
-    deadline=time.monotonic()+600
-    while True:
-        try:
-            result=verify_once(args.repo,args.commit,args.rendered,sorted(slugs),paths);break
-        except (GateError,OSError,subprocess.SubprocessError) as exc:
-            if time.monotonic()>deadline:raise SystemExit('Public verification deadline reached: '+str(exc))
-            time.sleep(15)
+    result=wait_for_publication(args.repo,args.commit,args.rendered,sorted(slugs),paths)
     args.output.write_text(json.dumps(result,indent=2)+'\n');print(json.dumps(result))
