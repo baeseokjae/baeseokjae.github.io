@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Ollama 0.40.21 Tool Calls on RockB</title><link>https://baeseokjae.github.io/tags/ollama-0.40.21-tool-calls/</link><description>Recent content in Ollama 0.40.21 Tool Calls on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Fri, 11 Dec 2026 06:55:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/ollama-0.40.21-tool-calls/index.xml" rel="self" type="application/rss+xml"/><item><title>Ollama Sends Tool Schema Constraints but Does Not Enforce Them</title><link>https://baeseokjae.github.io/posts/ollama-tool-schema-constraint-drop-2026/</link><pubDate>Fri, 11 Dec 2026 06:55:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/ollama-tool-schema-constraint-drop-2026/</guid><description>On Ollama 0.40.21 all 15 tested schema keywords add prompt tokens (+65 over a stripped control), yet HTTP 200 replies still carry pattern- and range-violating tool arguments.</description><content:encoded><![CDATA[<p>You register a tool with a JSON Schema that says <code>page_limit</code> is an integer between 1 and 100, that <code>temperature_c</code> is a number no larger than 30, and that <code>ticket_id</code> matches <code>^[A-Z]{2}-[0-9]{4}$</code>. The model returns a tool call. The arguments parse. Your agent executes the call and pages a support queue with <code>page_limit: 500</code>, or writes <code>ticket_id: &quot;billing&quot;</code> into a URL path that expects a ticket key.</p>
+<p>Nothing in the HTTP response says anything went wrong. Status is 200, <code>done_reason</code> is <code>stop</code>, and <code>tool_calls</code> is a well-formed array. The schema you sent is a description of the shape you wanted; it is not a gate the server applies to the answer.</p>
+<p>This article is a version-scoped probe of that gap on the Ollama native <code>/api/chat</code> tool path, measured on one host, plus the check that tells you which failure your own install has and a validator you can put in front of a side effect.</p>
+<h2 id="the-short-answer">The short answer</h2>
+<p>On Ollama 0.40.21 the tool schema reaches the model, and the server does not validate the returned arguments against it. Both halves matter, and they fail differently from what the older upstream reports describe.</p>
+<p>Builds up to and including 0.31.1 had a worse and earlier failure: the request parser kept only seven parameter keys (<code>anyOf</code>, <code>type</code>, <code>items</code>, <code>description</code>, <code>enum</code>, <code>properties</code>, <code>required</code>) and discarded every other JSON Schema keyword before the chat template was rendered. The constraints never reached the model at all. That is <a href="https://github.com/ollama/ollama/issues/17142">issue #17142</a>, still open when I read it on 2026-12-11, and <a href="https://github.com/ollama/ollama/pull/17255">PR #17255</a> proposes the fix. It is not the behaviour of the build installed here.</p>
+<p>The practical rule is the same for both versions, which is why the distinction is worth two minutes of checking rather than a rewrite of your prompt: validate every tool-call argument after the call, and never let a constraint you have not measured stand between a model output and an irreversible action.</p>
+<h2 id="check-the-version-before-you-believe-either-story">Check the version before you believe either story</h2>
+<p>Two commands settle it. <code>GET /api/version</code> on the installed server reported <code>{&quot;version&quot;:&quot;0.40.21&quot;}</code>; the v0.40.21 release is dated 2026-12-04T03:20:31Z. Then look at <code>api.ToolProperty</code> for that tag, because the version number alone does not tell you what the parser keeps.</p>
+<p>At v0.31.1 the struct has exactly seven fields and no place to store anything else, which is why <code>json.Unmarshal</code> silently discards <code>minimum</code>, <code>pattern</code> and the rest — see <a href="https://github.com/ollama/ollama/blob/v0.31.1/api/types.go">api/types.go at v0.31.1</a>. At v0.40.21 the same struct ends with <code>Extra map[string]any `json:&quot;-&quot;`</code>, and the type implements <code>UnmarshalJSON</code> that captures unmodelled keys plus a <code>marshalWithExtra</code> path that re-emits them when the tool definition is rendered — <a href="https://github.com/ollama/ollama/blob/v0.40.21/api/types.go">api/types.go at v0.40.21</a>. <code>ToolFunctionParameters</code> gets the same treatment.</p>
+<p>That is the mechanism, and it is also the reason a headline about &ldquo;silently dropped constraints&rdquo; is wrong on a current build. The drop was real; it is not universal and not current.</p>
+<h2 id="what-the-render-probe-measured">What the render probe measured</h2>
+<p>To test whether the keys actually enter the prompt, the probe sent the same eight-parameter tool schema twice to <code>/api/chat</code> on 0.40.21 with <code>qwen2.5:0.5b</code>, <code>temperature=0</code>, a fixed seed and <code>stream=false</code>. The constrained request carried <code>minimum</code>, <code>maximum</code>, <code>exclusiveMinimum</code>, <code>multipleOf</code>, <code>pattern</code>, <code>minLength</code>, <code>maxLength</code>, <code>format</code>, <code>const</code>, <code>default</code> and <code>additionalProperties: false</code>. The control stripped those keys and nothing else.</p>
+<p>The constrained request used 362 prompt tokens; the stripped control used 297. Both returned HTTP 200. The gap of 65 tokens is consistent with the constraint text being rendered into the prompt, and inconsistent with the keys being discarded.</p>
+<p>An aggregate can hide a partial drop, so the second probe isolated one keyword at a time on a single-parameter tool with <code>num_predict=1</code>. Baseline prompt was 154 tokens. Every variant added tokens:</p>
+<table>
+	<thead>
+			<tr>
+					<th>keyword added</th>
+					<th>prompt tokens</th>
+					<th>delta</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>minimum</td>
+					<td>157</td>
+					<td>+3</td>
+			</tr>
+			<tr>
+					<td>maximum</td>
+					<td>159</td>
+					<td>+5</td>
+			</tr>
+			<tr>
+					<td>exclusiveMinimum</td>
+					<td>158</td>
+					<td>+4</td>
+			</tr>
+			<tr>
+					<td>exclusiveMaximum</td>
+					<td>159</td>
+					<td>+5</td>
+			</tr>
+			<tr>
+					<td>multipleOf</td>
+					<td>158</td>
+					<td>+4</td>
+			</tr>
+			<tr>
+					<td>default</td>
+					<td>157</td>
+					<td>+3</td>
+			</tr>
+			<tr>
+					<td>const (string)</td>
+					<td>157</td>
+					<td>+3</td>
+			</tr>
+			<tr>
+					<td>pattern</td>
+					<td>169</td>
+					<td>+15</td>
+			</tr>
+			<tr>
+					<td>minLength</td>
+					<td>159</td>
+					<td>+5</td>
+			</tr>
+			<tr>
+					<td>maxLength</td>
+					<td>159</td>
+					<td>+5</td>
+			</tr>
+			<tr>
+					<td>format</td>
+					<td>157</td>
+					<td>+3</td>
+			</tr>
+			<tr>
+					<td>enum (control)</td>
+					<td>162</td>
+					<td>+8</td>
+			</tr>
+			<tr>
+					<td>additionalProperties: false</td>
+					<td>167</td>
+					<td>+13</td>
+			</tr>
+			<tr>
+					<td>minItems</td>
+					<td>164</td>
+					<td>+10</td>
+			</tr>
+			<tr>
+					<td>maxItems</td>
+					<td>164</td>
+					<td>+10</td>
+			</tr>
+	</tbody>
+</table>
+<p>All 15 tested variants increased the prompt, including the keywords the upstream report names as dropped. So on this build the schema is sent. What it buys you is the model&rsquo;s attention, not a guarantee.</p>
+<p>The honest limit on that table: <code>prompt_eval_count</code> proves tokens were added, not that the keyword text survived byte-for-byte. An echo test designed to print the rendered prompt back produced incoherent output on a 0.5B model and is not used as evidence either way. Tokenizer behaviour and chat-template differences across model families could still hide a partial loss, so treat &ldquo;rendered&rdquo; as &ldquo;adds prompt tokens on this template&rdquo;, which is what was measured.</p>
+<h2 id="what-the-enforcement-probe-measured">What the enforcement probe measured</h2>
+<p>Rendering and enforcement are separate questions, and the second one is where an agent gets hurt.</p>
+<p>In the constrained run above, the model returned <code>ticket_id: &quot;billing&quot;</code> for a parameter whose pattern was <code>^[A-Z]{2}-[0-9]{4}$</code>. The server returned it with HTTP 200. That is a schema violation the model produced unprompted, and it passed through the API untouched.</p>
+<p>A second request made the violation deliberate. The prompt explicitly demanded <code>page_limit: 500</code>, <code>temperature_c: 200</code> and <code>ticket_id: &quot;abc&quot;</code>, all outside the stated bounds. Ollama returned exactly those arguments with HTTP 200. I label that a demanded-values test, not a spontaneous model failure: it shows the server will not reject out-of-range arguments, not that a model will normally choose them.</p>
+<p>Read together, the two runs say the constraint is advisory at both ends. The model can violate it without prompting, and the server will not catch it when it does. Nothing in the response flags the mismatch, so a harness that trusts <code>tool_calls</code> as validated output will execute the call.</p>
+<h2 id="the-format-path-is-a-different-mechanism-with-a-different-subset">The format path is a different mechanism with a different subset</h2>
+<p>Ollama&rsquo;s <code>format</code> field, with no tools, compiles the schema into a decoding grammar, so it can genuinely constrain generation. It does not cover the whole schema language. The <a href="https://github.com/ggml-org/llama.cpp/blob/master/grammars/README.md">llama.cpp JSON-schema-to-grammar documentation</a> states that unsupported features are skipped silently, that <code>minimum</code>, <code>maximum</code>, <code>exclusiveMinimum</code> and <code>exclusiveMaximum</code> are only supported for <code>&quot;type&quot;: &quot;integer&quot;</code> and not for <code>&quot;number&quot;</code>, and that patterns must start with <code>^</code> and end with <code>$</code>.</p>
+<p>One sample on the same build matched that description: sending the same schema through <code>format</code> produced <code>page_limit: 50</code> — pulled inside the integer bound — while <code>temperature_c: 200</code>, a <code>number</code>, was left unbounded. A single sample is not a general claim about every schema, and the documentation describes the converter rather than Ollama&rsquo;s wrapper specifically. There is also an older open report, <a href="https://github.com/ollama/ollama/issues/12726">issue #12726</a>, about <code>pattern</code> behaving badly on the format path, which is another reason not to assume the grammar path enforces everything the schema says.</p>
+<p>The contrast is still the useful part: the format path enforces a documented subset, while the tool path applies no post-hoc check at all. If you need enforcement without writing a validator, the format path is closer; if you need a tool call, neither path makes validation optional. The format-versus-tools conflict, where adding <code>format</code> to a request that also carries <code>tools</code> suppresses the call entirely, is measured separately in <a href="/posts/ollama-structured-output-format-vs-json-tool-2026/">Ollama JSON mode vs tool calls</a>.</p>
+<h2 id="where-the-constraints-actually-cost-you">Where the constraints actually cost you</h2>
+<p>Tool definitions are not free. The +65 prompt tokens above are the price of the constraints, and the per-keyword deltas show which ones are expensive: <code>pattern</code> at +15, <code>additionalProperties: false</code> at +13 and the array bounds at +10 each are far from rounding errors on a small context budget. If you are trimming a prompt, that is the same trade-off measured in <a href="/posts/ollama-tool-definition-prompt-token-cost-2026/">the tool-definition token cost breakdown</a>, where token cost is not the only thing a tool definition loses — fidelity is the other.</p>
+<p>Two adjacent failures are worth knowing before you debug this one. The arguments may arrive as a JSON-encoded string rather than an object depending on which endpoint and build you use, which is a normalizer problem covered in <a href="/posts/ollama-native-vs-openai-tool-call-shape-2026/">native versus OpenAI tool-call shape</a>. And if your build does not enable tools at all, you will see no <code>tool_calls</code> — check that first with <a href="/posts/ollama-chat-template-tool-support-probe-2026/">the chat-template tool support probe</a>.</p>
+<h2 id="the-validator-to-put-in-front-of-a-side-effect">The validator to put in front of a side effect</h2>
+<p>Do not try to make the model obey. Check the result. The rules below are deliberately boring: validate the parsed arguments against the same schema you sent, reject on the first failure, and never retry a side-effecting call silently.</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span><span style="color:#f92672">import</span> json
+</span></span><span style="display:flex;"><span><span style="color:#f92672">from</span> jsonschema <span style="color:#f92672">import</span> Draft202012Validator
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">def</span> <span style="color:#a6e22e">gate</span>(schema, call, run):
+</span></span><span style="display:flex;"><span>    args <span style="color:#f92672">=</span> call[<span style="color:#e6db74">&#34;function&#34;</span>][<span style="color:#e6db74">&#34;arguments&#34;</span>]
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">if</span> isinstance(args, str):
+</span></span><span style="display:flex;"><span>        args <span style="color:#f92672">=</span> json<span style="color:#f92672">.</span>loads(args)
+</span></span><span style="display:flex;"><span>    errors <span style="color:#f92672">=</span> sorted(Draft202012Validator(schema)<span style="color:#f92672">.</span>iter_errors(args), key<span style="color:#f92672">=</span>str)
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">if</span> errors:
+</span></span><span style="display:flex;"><span>        run[<span style="color:#e6db74">&#34;rejected&#34;</span>] <span style="color:#f92672">=</span> [e<span style="color:#f92672">.</span>message <span style="color:#66d9ef">for</span> e <span style="color:#f92672">in</span> errors]
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">return</span> <span style="color:#66d9ef">None</span>
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">return</span> args
+</span></span></code></pre></div><p>Three details make it hold up. Validate the parsed object, not the raw string, and parse with a strict JSON parser so a string-encoded payload is handled once. Use the schema you actually sent, kept next to the tool definition rather than rewritten by hand, so the check cannot drift from the promise. Treat validation failure as a normal control-flow outcome — log the offending arguments and stop — rather than as an exception the retry loop will hammer.</p>
+<p>For an irreversible action, add a second gate that no schema can express: the arguments must be consistent with something the server already knows. A <code>ticket_id</code> that validates as <code>^[A-Z]{2}-[0-9]{4}$</code> may still not exist. That authority check is the subject of <a href="/posts/llm-function-calling-tool-use-guide-2026/">the function-calling tool-use guide</a>, and it is the step that stops a well-formed hallucination from becoming a write.</p>
+<h2 id="the-decision-rule">The decision rule</h2>
+<p>A tool schema is shape guidance, not a gate. Write it down where the next person will read it, and apply it in this order.</p>
+<p>Check <code>/api/version</code> and <code>api.ToolProperty</code> before you trust any claim about what the server does with your schema — including this article. If you are on 0.31.1 or older, assume the constraints never arrived and that your prompt is the only specification the model saw. If you are on 0.40.21 or later, assume the constraints arrived and that the response was not checked. Validate after either path. Do not let a constraint you have not measured stand between a model output and an irreversible side effect.</p>
+<p>If a fresh check shows the server now rejects schema-violating arguments, this conclusion is wrong and should be re-measured rather than repeated. The version scoping is the point, not a disclaimer.</p>
+<h2 id="limits">Limits</h2>
+<p>Every measurement here comes from one CPU-only Linux host, Ollama 0.40.21, and <code>qwen2.5:0.5b</code> at temperature 0 — a 0.5B model chosen because it was already installed, not because it represents production models. The prompt-token comparison establishes that the keys add prompt tokens on one chat template; it does not prove byte-identical rendering, and the echo test that would have shown the literal text was inconclusive. The demanded-values run measures server non-enforcement, not model behaviour under normal prompts. The format-path observation is one sample. The pre-0.32 silent drop is source-verified from the v0.31.1 struct and the upstream issue and PR, not reproduced here: no affected build was installed, so the regression itself was not measured. No request-body capture through a mock server was run, and no unit self-check of the validator above was executed. The checks and raw response bodies are a private local author verification recorded with this article&rsquo;s research material; they are not published as a downloadable dataset. All searches for a term that names this mechanism returned nothing, so no claim is made that readers are looking for it.</p>
+<p>If you got here because a tool call did something wrong, the odds are good that the schema was fine and the validation was missing. Start there.</p>
+]]></content:encoded></item></channel></rss>
