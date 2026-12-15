@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Online Backup Api Sqlite on RockB</title><link>https://baeseokjae.github.io/tags/online-backup-api-sqlite/</link><description>Recent content in Online Backup Api Sqlite on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Fri, 11 Dec 2026 15:06:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/online-backup-api-sqlite/index.xml" rel="self" type="application/rss+xml"/><item><title>Agent Memory Backup Under WAL: The Copy That Opens Clean and Restores Stale</title><link>https://baeseokjae.github.io/posts/agent-memory-wal-backup-snapshot-2026/</link><pubDate>Fri, 11 Dec 2026 15:06:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-memory-wal-backup-snapshot-2026/</guid><description>A nightly copy of a live WAL database can pass PRAGMA integrity_check and still hold only 3 of 11 committed facts. Measured on one host: the bare copy, checkpoint-then-copy, the backup API, VACUUM INTO, and 20 live three-file trials.</description><content:encoded><![CDATA[<p>The backup job is the part of an agent&rsquo;s memory stack nobody watches. A cron entry copies <code>memory.db</code> to another directory, exits 0, and the dashboard turns green. Weeks later the agent answers with a fact you replaced two revisions ago, or redoes a task it already finished. You restore the backup to investigate, and it offers no explanation: the file opens, the <code>facts</code> table is there, <code>PRAGMA integrity_check</code> prints <code>ok</code>. The copy is a perfectly valid database that never contained the agent&rsquo;s most recent committed state.</p>
+<p>That is not corruption, and no integrity setting will catch it. It is a copy of the wrong thing at the right moment, and on a live WAL database the wrong thing is usually just the main file.</p>
+<h2 id="which-files-are-the-database-at-one-instant">Which files are the database at one instant</h2>
+<p>In WAL mode the database is not one file while a writer is connected. <code>memory.db</code> holds the state as of the last checkpoint. <code>memory.db-wal</code> holds every transaction committed since that checkpoint. <code>memory.db-shm</code> is the wal-index, a transient structure SQLite rebuilds from the <code>-wal</code> when a connection opens, so it is the one member of the trio you can lose without losing rows.</p>
+<p>The sidecar is not a scratch buffer waiting to be written back &ldquo;soon&rdquo;. Committed frames live there until a checkpoint moves them into the main file, and SQLite&rsquo;s own description of the mechanism is explicit that checkpointing is a separate operation application developers have to be aware of, that it happens automatically by default when the WAL reaches a threshold of 1000 pages, and that a read-only WAL database can only be opened when the <code>-shm</code> and <code>-wal</code> already exist, can be created, or the database is immutable (<a href="https://www.sqlite.org/wal.html">SQLite: Write-Ahead Logging</a>). The threshold is adjustable: <code>PRAGMA wal_autocheckpoint</code> queries or sets it, and the documentation states that autocheckpointing is enabled by default with an interval of 1000 pages (<a href="https://www.sqlite.org/pragma.html#pragma_wal_autocheckpoint">SQLite PRAGMA reference</a>).</p>
+<p>A hand-rolled <code>facts</code> table with a few hundred rows occupies a couple of pages, so it can commit for weeks without approaching 1000 pages of WAL. The consequence for a backup job is easy to state and hard to internalise: at most instants, the newest committed rows of a live WAL database exist only in the sidecar, and a copy of <code>memory.db</code> alone is a copy of the last checkpoint, not of the last commit. Nothing fails, so nothing tells you.</p>
+<h2 id="the-copy-matrix-11-committed-facts-six-ways">The copy matrix: 11 committed facts, six ways</h2>
+<p>The fixture behind the numbers below is deliberately small and deliberately adversarial. It commits 3 rows in rollback-journal mode, switches the same database to <code>journal_mode=WAL</code>, commits 8 more, and keeps the writer connection open for the rest of the run — so no last-connection close checkpoint can quietly rescue the test. Committed total: 11 rows. At the moment of the first copy the source held an 8,192-byte main file with <code>page_count</code> 2, a 4,152-byte <code>-wal</code>, and a 32,768-byte <code>-shm</code>.</p>
+<p>Every copy was then read back with a fresh connection: rows visible, <code>MAX(id)</code>, <code>PRAGMA integrity_check</code>, the copy&rsquo;s own <code>journal_mode</code>, the size of any <code>-wal</code> beside the copy, and whether an ordinary read-write open succeeds.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Copy method</th>
+					<th>Rows readable</th>
+					<th>MAX(id)</th>
+					<th>integrity_check</th>
+					<th>journal_mode of copy</th>
+					<th>-wal beside copy</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>A: <code>shutil.copy2(memory.db)</code> while the writer was connected, no checkpoint</td>
+					<td>3 of 11</td>
+					<td>3</td>
+					<td>ok</td>
+					<td>wal</td>
+					<td>0 bytes</td>
+			</tr>
+			<tr>
+					<td>B: bare copy after <code>PRAGMA wal_checkpoint(TRUNCATE)</code></td>
+					<td>11 of 11</td>
+					<td>11</td>
+					<td>ok</td>
+					<td>wal</td>
+					<td>0 bytes</td>
+			</tr>
+			<tr>
+					<td>D: <code>sqlite3.Connection.backup()</code> against the live writer</td>
+					<td>11 of 11</td>
+					<td>11</td>
+					<td>ok</td>
+					<td>wal</td>
+					<td>0 bytes</td>
+			</tr>
+			<tr>
+					<td>E: <code>VACUUM INTO</code> from a second connection</td>
+					<td>11 of 11</td>
+					<td>11</td>
+					<td>ok</td>
+					<td>delete</td>
+					<td>0 bytes</td>
+			</tr>
+			<tr>
+					<td>F: <code>file:…?immutable=1</code> and <code>?mode=ro</code> opens of copy A</td>
+					<td>3 of 11</td>
+					<td>3</td>
+					<td>ok</td>
+					<td>wal</td>
+					<td>0 bytes</td>
+			</tr>
+	</tbody>
+</table>
+<p>Row A is the nightly job almost everyone writes, and it is the row that matters. The copy lost 8 of 11 committed rows, opened cleanly, reported <code>journal_mode=wal</code> while carrying no <code>-wal</code> of its own — so it had nothing to replay even if SQLite had wanted to — and passed <code>integrity_check</code> without a murmur. Reading it back did not change the source: the original <code>-wal</code> was still 4,152 bytes and the <code>-shm</code> still 32,768 bytes afterwards.</p>
+<h2 id="what-integrity_check-actually-answers">What integrity_check actually answers</h2>
+<p><code>PRAGMA integrity_check</code> walks the b-tree pages of the file it was handed and reports structural problems in that file: out-of-order pages, broken freelists, malformed cells, index entries that do not match their table. The pragma&rsquo;s own description is that it &ldquo;does a low-level formatting and consistency check of the database&rdquo; and looks for out-of-sequence table or index entries, misformatted records, missing pages, missing or surplus index entries, and freelist damage (<a href="https://www.sqlite.org/pragma.html#pragma_integrity_check">SQLite PRAGMA reference: integrity_check</a>). It is a good answer to &ldquo;is this file a sound database&rdquo;. It has no way to know that 8 committed rows were never written into this file, because from inside the copy they do not exist and nothing refers to them.</p>
+<p>In this run it returned <code>ok</code> for the 3-of-11 copy, for the 11-of-11 copies, and for every method in the table. A passing <code>integrity_check</code> certifies internal consistency; it says nothing about completeness relative to the live database. The two properties are independent, and a backup cares about the second one. This is the whole trap: monitoring built on <code>integrity_check</code> monitors the property that cannot fail in this scenario.</p>
+<h2 id="the-restore-step-you-will-actually-run">The restore step you will actually run</h2>
+<p>The query a person types after restoring a memory database is not an integrity check. It is &ldquo;what is the newest thing the agent knew&rdquo;: <code>SELECT text FROM facts ORDER BY id DESC LIMIT 1</code>. Against copy A that query returned <code>team timezone Asia/Seoul</code> — fact 3 — while the live database&rsquo;s newest fact was <code>incident channel is #oncall</code> (id 11). No exception, no warning, no partial-result marker: an older, individually plausible answer presented as current. That is what a stale-memory incident looks like from the inside, and it is why the failure surfaces as the agent being wrong rather than the backup being broken.</p>
+<h2 id="what-does-work-while-the-writer-is-live">What does work while the writer is live</h2>
+<p>Three methods recovered all 11 rows with the writer still connected, and they differ in what they cost you.</p>
+<p>Checkpoint, then copy (B) is the least invasive change to an existing <code>cp</code> job: <code>PRAGMA wal_checkpoint(TRUNCATE)</code> returned <code>(0, 0, 0)</code> and shrank the <code>-wal</code> from 4,152 bytes to 0, after which the bare copy read 11 of 11. The tuple matters — <code>busy=0</code> means the checkpoint was not blocked. A checkpoint can return busy on a store with other readers or a long-running write, and a truncated WAL means every frame was moved into the main file, so this is not free: it serialises against active transactions and rewrites the main database. It also leaves the database still in <code>journal_mode=wal</code>, which is fine for the copy but means the next commit puts rows back in the sidecar.</p>
+<p>The online backup API (D) is what the documentation recommends for exactly this situation, and the description is worth quoting because it names the property the bare copy lacks: &ldquo;The effect of completing the backup call sequence is to make the destination a bit-wise identical copy of the source database as it was when the copying commenced. (The destination becomes a &lsquo;snapshot.&rsquo;)&rdquo; (<a href="https://www.sqlite.org/backup.html">SQLite Online Backup API</a>). In the fixture, <code>sqlite3.Connection.backup()</code> with <code>pages=-1</code> produced one file that read all 11 rows, passed <code>integrity_check</code>, and carried no sidecar — no <code>-wal</code> to forget, nothing to replay.</p>
+<p><code>VACUUM INTO</code> (E) is the same idea through SQL syntax and is available from a second connection: &ldquo;The VACUUM INTO command is transactional in the sense that the generated output database is a consistent snapshot of the original database&rdquo; (<a href="https://www.sqlite.org/lang_vacuum.html">SQLite VACUUM</a>). The output read 11 of 11 and came back in <code>journal_mode=delete</code>, so the restored file is a self-contained rollback-journal database rather than a WAL database with a missing sidecar. The trade-off is disk space: it writes a complete second copy of the database, and per the same documentation it fails if the connection running it has an open transaction.</p>
+<h2 id="two-results-that-did-not-support-the-hypothesis">Two results that did not support the hypothesis</h2>
+<p>A useful fixture has to be able to disagree with its author, and this one did, twice.</p>
+<p>The planned hazard was the multi-file copy: copy <code>memory.db</code>, then <code>memory.db-wal</code>, then <code>memory.db-shm</code>, and a writer committing between the first and third file produces a snapshot that never existed. With <code>wal_autocheckpoint=4</code> to force checkpoints inside the window, 20 trials at randomised instants during 176 live commits over 4.13 seconds, and 1–4 ms of jitter between the three file copies, all 20 trials restored completely with <code>integrity_check=ok</code>. No stale copy, no malformed one. On this build, at this sample size, on a local filesystem, the three-file copy was not observed to be racy — so this article does not claim it is. Twenty trials with a millisecond-scale copy window is evidence that the fixture did not catch the failure, not proof that a slower copy on a network filesystem would be safe.</p>
+<p>The second cut was the read-only angle. Opening copy A through <code>file:…?immutable=1</code> and through <code>?mode=ro</code> — the URI parameters documented for signalling that a database cannot change or must not be written (<a href="https://www.sqlite.org/uri.html">SQLite URI filenames</a>) — returned the same 3 rows and the same <code>ok</code>. Both behaved exactly like an ordinary open, adding no information, so the section planned around them is gone rather than stretched to fill space.</p>
+<h2 id="a-decision-rule-for-backup-jobs">A decision rule for backup jobs</h2>
+<ol>
+<li>Do not copy <code>memory.db</code> out of a live WAL database and call it a backup. That is the 3-of-11 row, and it looks fine.</li>
+<li>Snapshot through the online backup API (<a href="https://www.sqlite.org/backup.html">documentation</a>) or <code>VACUUM INTO</code> (<a href="https://www.sqlite.org/lang_vacuum.html">documentation</a>). Both produce one self-contained file while the writer keeps running.</li>
+<li>If you must keep the <code>cp</code>, run <code>PRAGMA wal_checkpoint(TRUNCATE)</code> first and check the returned tuple. A non-zero <code>busy</code> means the copy is not safe yet.</li>
+<li>Verify the restore by measurement, not by exit code: compare row count and <code>MAX(id)</code> against the source, and read the newest row. <code>integrity_check</code> is the wrong instrument for completeness.</li>
+<li>Record the verification result beside the backup. &ldquo;The backup restored&rdquo; is a number you compared, or it is a hope.</li>
+</ol>
+<p>The verification, in full, is short enough to live in the backup job itself:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span><span style="color:#f92672">import</span> sqlite3
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>src <span style="color:#f92672">=</span> sqlite3<span style="color:#f92672">.</span>connect(<span style="color:#e6db74">&#34;memory.db&#34;</span>)
+</span></span><span style="display:flex;"><span>dst <span style="color:#f92672">=</span> sqlite3<span style="color:#f92672">.</span>connect(<span style="color:#e6db74">&#34;backup/memory.db&#34;</span>)
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">with</span> dst:
+</span></span><span style="display:flex;"><span>    src<span style="color:#f92672">.</span>backup(dst)          <span style="color:#75715e"># consistent snapshot while the writer stays open</span>
+</span></span><span style="display:flex;"><span>dst<span style="color:#f92672">.</span>close()
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>live <span style="color:#f92672">=</span> src<span style="color:#f92672">.</span>execute(<span style="color:#e6db74">&#34;SELECT COUNT(*), MAX(id) FROM facts&#34;</span>)<span style="color:#f92672">.</span>fetchone()
+</span></span><span style="display:flex;"><span>copy <span style="color:#f92672">=</span> sqlite3<span style="color:#f92672">.</span>connect(<span style="color:#e6db74">&#34;backup/memory.db&#34;</span>)
+</span></span><span style="display:flex;"><span>saved <span style="color:#f92672">=</span> copy<span style="color:#f92672">.</span>execute(<span style="color:#e6db74">&#34;SELECT COUNT(*), MAX(id) FROM facts&#34;</span>)<span style="color:#f92672">.</span>fetchone()
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">assert</span> saved <span style="color:#f92672">==</span> live, <span style="color:#e6db74">f</span><span style="color:#e6db74">&#34;backup has </span><span style="color:#e6db74">{</span>saved<span style="color:#e6db74">}</span><span style="color:#e6db74">, source has </span><span style="color:#e6db74">{</span>live<span style="color:#e6db74">}</span><span style="color:#e6db74">&#34;</span>
+</span></span></code></pre></div><h2 id="method-and-limits">Method and limits</h2>
+<p>One host, one run, one SQLite build. Python 3.12.3 with the standard-library <code>sqlite3</code> module, SQLite 3.45.1, a local filesystem, a two-page main file and 11 rows. Each copy method ran against a freshly built database so no scenario perturbed another, and every copy was read back with a separate connection. The three-file series ran separately with its own writer thread. This was a private local author verification: the fixture scripts and the run record are not published as downloads, and the figures above are the recorded values from that run.</p>
+<p>What the run cannot show: a network filesystem where a multi-file copy window is tens of milliseconds rather than a few, crash or power-loss recovery, page-cache pressure, databases large enough to make checkpoints expensive, WAL2, or any vendor&rsquo;s backup feature — none of that was exercised, and nothing here is a claim about a specific product&rsquo;s tooling, including the two SQLite-backed agent memory paths that make the single-file copy tempting (<a href="https://github.com/asg017/sqlite-vec">sqlite-vec</a>, <a href="https://docs.langchain.com/oss/python/langgraph/persistence">LangGraph persistence</a>). The 3-of-11 loss depends on the writer staying open and no checkpoint running, which is the condition under test and not every deployment&rsquo;s timeline; an agent that closes its connection nightly checkpoints on last-connection close and loses less.</p>
+<h2 id="where-this-sits-in-the-cluster">Where this sits in the cluster</h2>
+<p>The step after this one is <a href="/posts/agent-memory-restore-drill-2026/">the restore drill</a>: once the files are a consistent database, what survives a rebuild and what silently does not. For the row-level race a single backup writer does not have, see <a href="/posts/agent-memory-concurrent-write-loss-2026/">concurrent write loss</a>. For a durability failure that lives inside one file rather than in a missing sidecar, see <a href="/posts/agent-memory-disk-full-partial-write-2026/">the disk-full partial write test</a>. For a lag the store knows about, as opposed to committed state a copy never received, see <a href="/posts/agent-memory-write-visibility-window-2026/">the write-visibility window</a>. The cluster hub is the <a href="/posts/agent-memory-architecture-guide-2026/">agent memory architecture guide</a>.</p>
+]]></content:encoded></item></channel></rss>
