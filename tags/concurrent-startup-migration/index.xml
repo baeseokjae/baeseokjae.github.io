@@ -1,0 +1,176 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Concurrent Startup Migration on RockB</title><link>https://baeseokjae.github.io/tags/concurrent-startup-migration/</link><description>Recent content in Concurrent Startup Migration on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Wed, 16 Dec 2026 01:47:12 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/concurrent-startup-migration/index.xml" rel="self" type="application/rss+xml"/><item><title>The Memory Migration That Ran Twice: user_version, BEGIN IMMEDIATE, and the PRAGMAs That Quietly Do Nothing</title><link>https://baeseokjae.github.io/posts/agent-memory-migration-double-run-2026/</link><pubDate>Wed, 16 Dec 2026 01:18:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-memory-migration-double-run-2026/</guid><description>A 99-record fixture with 90 trials and 380 worker processes on one SQLite file: naive startup migrations failed in 10 of 10 trials at 2, 4 and 8 concurrent starters with &amp;#39;duplicate column name: confidence&amp;#39;, BEGIN IMMEDIATE failed in 0 of 40, and PRAGMA foreign_keys=ON inside the transaction changed nothing.</description><content:encoded><![CDATA[<p>An agent keeps its memory in SQLite and ships the schema inside the process, so the schema is applied at startup: read <code>PRAGMA user_version</code>, and if the number is below the target, <code>ALTER TABLE facts ADD COLUMN confidence REAL</code>, create the index, bump the version. One replica and a clean shutdown never show the flaw. Two replicas, a rolling deploy, or a supervisor that restarts a dead child do.</p>
+<p>Both processes read version 0 before either writes. Both issue the same <code>ALTER</code>. One commits. The other raises <code>sqlite3.OperationalError: duplicate column name: confidence</code> and exits during startup, before it ever reached its own version bump. The supervisor sees a dead process, restarts it, and the new process reads version 0 again because the winner&rsquo;s bump is not visible to the loser&rsquo;s failed branch either way — the column exists, the version says 0, and the migration is now permanently unappliable. That is the crash loop: not a slow query or a bad lock, a process that cannot start against a database that is already correct.</p>
+<p>This article measures that sequence instead of describing it. A stdlib-only fixture starts N real OS processes against one SQLite file at a shared absolute timestamp, applies the same three statements, and records what each process observed and what the file looked like afterwards: 90 trials over four concurrency levels, 380 worker processes, plus a PRAGMA arm and a SIGKILL arm. The most useful result was not the expected one — one half of the usual warning about migration PRAGMAs is wrong on this build, and the measurement says so.</p>
+<h2 id="the-migration-as-it-is-usually-shipped">The migration as it is usually shipped</h2>
+<p>The shape is nearly always the same, and it fails in the same place:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span>ver <span style="color:#f92672">=</span> con<span style="color:#f92672">.</span>execute(<span style="color:#e6db74">&#34;PRAGMA user_version&#34;</span>)<span style="color:#f92672">.</span>fetchone()[<span style="color:#ae81ff">0</span>]
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">if</span> ver <span style="color:#f92672">&lt;</span> <span style="color:#ae81ff">1</span>:
+</span></span><span style="display:flex;"><span>    con<span style="color:#f92672">.</span>execute(<span style="color:#e6db74">&#34;ALTER TABLE facts ADD COLUMN confidence REAL&#34;</span>)
+</span></span><span style="display:flex;"><span>    con<span style="color:#f92672">.</span>execute(<span style="color:#e6db74">&#34;CREATE INDEX idx_facts_confidence ON facts(confidence)&#34;</span>)
+</span></span><span style="display:flex;"><span>    con<span style="color:#f92672">.</span>execute(<span style="color:#e6db74">&#34;PRAGMA user_version=1&#34;</span>)
+</span></span></code></pre></div><p>With <code>isolation_level=None</code> — the autocommit setting the fixture uses — each of those statements commits on its own. SQLite&rsquo;s transaction page is explicit that this is what happens without an explicit <code>BEGIN</code>: &ldquo;An implicit transaction (a transaction that is started automatically, not a transaction started by BEGIN) is committed automatically when the last active statement finishes&rdquo; (<a href="https://www.sqlite.org/lang_transaction.html)">https://www.sqlite.org/lang_transaction.html)</a>. So there are three commit points, and an exception on the first statement skips the version bump entirely. The store ends up with the column present and <code>user_version</code> still 0, which is the exact state that makes every later startup fail.</p>
+<p><code>user_version</code> offers no help here, and it is worth being precise about why. It is not a schema fingerprint that SQLite validates — it is an unused integer in the file header. The pragma documentation is plain: &ldquo;The user_version pragma will get or set the value of the user-version integer at offset 60 in the database header. The user-version is an integer that is available to applications to use however they want. SQLite makes no use of the user-version itself&rdquo; (<a href="https://www.sqlite.org/pragma.html)">https://www.sqlite.org/pragma.html)</a>. Every guarantee you believe you have from that number is a guarantee your own code has to implement.</p>
+<h2 id="fixture-and-method">Fixture and method</h2>
+<p>One SQLite file per trial, created fresh in a private <code>memmig-*</code> directory under <code>$TMPDIR</code> with the pre-migration schema:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-sql" data-lang="sql"><span style="display:flex;"><span><span style="color:#66d9ef">CREATE</span> <span style="color:#66d9ef">TABLE</span> facts(
+</span></span><span style="display:flex;"><span>    id INTEGER <span style="color:#66d9ef">PRIMARY</span> <span style="color:#66d9ef">KEY</span>,
+</span></span><span style="display:flex;"><span>    subject TEXT <span style="color:#66d9ef">NOT</span> <span style="color:#66d9ef">NULL</span>,
+</span></span><span style="display:flex;"><span>    predicate TEXT <span style="color:#66d9ef">NOT</span> <span style="color:#66d9ef">NULL</span>,
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">object</span> TEXT <span style="color:#66d9ef">NOT</span> <span style="color:#66d9ef">NULL</span>
+</span></span><span style="display:flex;"><span>)
+</span></span></code></pre></div><p><code>fixture.py</code> orchestrates; <code>worker.py</code> is the migration starter, one OS process each, spawned with <code>subprocess.Popen</code> and released through a barrier: every worker sleeps until the same absolute epoch timestamp 250 ms in the future, so &ldquo;both processes read version 0&rdquo; is scheduled rather than hoped for. The migration program is fixed at three statements — the <code>ALTER</code>, <code>CREATE INDEX idx_facts_confidence</code>, and <code>PRAGMA user_version=1</code> — with target version 1.</p>
+<p>The environment was CPython 3.12.13 with sqlite3 library 3.53.1, <code>isolation_level=None</code> (autocommit), <code>PRAGMA busy_timeout=5000</code>, on a Linux 7.0.0-1020-oracle aarch64 container with 2 vCPU and a local disk. No model, no network, and no writes outside the temp directory and the run&rsquo;s own output file:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Arm</th>
+					<th>What it runs</th>
+					<th>Concurrency</th>
+					<th>Repetitions</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>A</td>
+					<td>naive check-then-act, 50 ms read-to-write gap</td>
+					<td>1, 2, 4, 8</td>
+					<td>10 each</td>
+			</tr>
+			<tr>
+					<td>A0</td>
+					<td>same, no injected gap</td>
+					<td>8</td>
+					<td>10</td>
+			</tr>
+			<tr>
+					<td>B</td>
+					<td>identical statements inside <code>BEGIN IMMEDIATE</code>, version re-read inside</td>
+					<td>1, 2, 4, 8</td>
+					<td>10 each</td>
+			</tr>
+			<tr>
+					<td>C</td>
+					<td><code>journal_mode=WAL</code> and <code>foreign_keys=ON</code> inside vs outside a transaction</td>
+					<td>1</td>
+					<td>1 record</td>
+			</tr>
+			<tr>
+					<td>D</td>
+					<td>SIGKILL after the <code>ALTER</code>, then restart</td>
+					<td>1</td>
+					<td>3 per mode</td>
+			</tr>
+			<tr>
+					<td>Z</td>
+					<td>insert and read back a row after a 4-starter guarded migration</td>
+					<td>4</td>
+					<td>1</td>
+			</tr>
+	</tbody>
+</table>
+<p>The 50 ms gap in arm A is an injected widening, and arm A0 exists so the unslowed rate is on the record too. Results are 99 JSONL records, one per trial or arm, each carrying per-worker outcome, <code>version_read</code>, the exception class and message, and the final <code>PRAGMA table_info(facts)</code>, <code>index_list</code>, <code>user_version</code>, <code>journal_mode</code> and <code>integrity_check</code>.</p>
+<h2 id="arm-a-what-eight-starters-actually-do">Arm A: what eight starters actually do</h2>
+<p>Every trial with two or more simultaneous starters produced a startup failure. Not a lock timeout, not a corrupted file — the same duplicate-column error, in the same place:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Starters</th>
+					<th>Trials</th>
+					<th>Trials with a failing starter</th>
+					<th>Failing processes</th>
+					<th>Migrations performed</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>1</td>
+					<td>10</td>
+					<td>0</td>
+					<td>0</td>
+					<td>1 per trial</td>
+			</tr>
+			<tr>
+					<td>2</td>
+					<td>10</td>
+					<td>10</td>
+					<td>10</td>
+					<td>1 per trial</td>
+			</tr>
+			<tr>
+					<td>4</td>
+					<td>10</td>
+					<td>10</td>
+					<td>30</td>
+					<td>1 per trial</td>
+			</tr>
+			<tr>
+					<td>8</td>
+					<td>10</td>
+					<td>10</td>
+					<td>70</td>
+					<td>1 per trial</td>
+			</tr>
+	</tbody>
+</table>
+<p>110 failing worker processes across the 30 multi-starter trials, all with <code>sqlite3.OperationalError: duplicate column name: confidence</code>. The &ldquo;migrations performed&rdquo; column is the part that makes the failure permanent: exactly one process per trial got through, and the 1, 3 or 7 that died did so before their version bump. The database was never in an ambiguous state — <code>PRAGMA integrity_check</code> returned <code>ok</code> in every trial — and every one of those dead processes would have died again on restart, because the column it trips over is still there and the version it checks is still 0.</p>
+<p>The 50 ms gap is generous, so arm A0 asks the fairer question: what happens with no delay at all, at the highest concurrency? Seven of ten trials at 8 starters still failed, with 15 failing processes; three trials completed with every starter either migrating once or correctly skipping on a current version. So the race is frequent but not deterministic. That is exactly why it survives code review and load testing and then appears during a deploy: the schedule that kills it is common, not guaranteed, and the code has no mechanism that distinguishes the two outcomes.</p>
+<h2 id="arm-d-the-crash-loop-photographed">Arm D: the crash loop, photographed</h2>
+<p>Arm A shows processes dying. Arm D shows why restarting them does not help. A single worker migrates, receives <code>SIGKILL</code> immediately after the <code>ALTER</code> commits — no cleanup handler runs — and the fixture then inspects the file and launches the same migration again.</p>
+<p>In autocommit mode, all three repetitions left the same half-migrated state: <code>confidence</code> present, <code>idx_facts_confidence</code> absent, <code>user_version</code> 0, integrity <code>ok</code>. The restart then failed in all three with <code>duplicate column name: confidence</code>, and left the schema exactly as it found it. Nothing in the restart path can make progress: the statement it needs to run is the one that already ran, and the version that would let it skip never got written. The store is unusable by that code and will stay that way across every subsequent restart, which is the operational meaning of a crash loop.</p>
+<p>This is the part of the failure the documentation already implies. <code>ADD COLUMN</code> is a schema-text change appended to the table definition — &ldquo;The ADD COLUMN syntax is used to add a new column to an existing table. The new column is always appended to the end of the list of existing columns&rdquo; (<a href="https://www.sqlite.org/lang_altertable.html">https://www.sqlite.org/lang_altertable.html</a>) — and it is durable once committed. There is no <code>ADD COLUMN IF NOT EXISTS</code> form on that page, so a second starter has no idempotent spelling of the same migration; it gets an error. Any advice that says &ldquo;just make the DDL idempotent&rdquo; has to mean &ldquo;make it conditional in your code&rdquo;, by checking <code>PRAGMA table_info(facts)</code> first, not by adding a clause SQLite does not have.</p>
+<h2 id="arm-b-the-guard-that-works">Arm B: the guard that works</h2>
+<p>Arm B runs the identical three statements inside <code>BEGIN IMMEDIATE</code> and re-reads <code>PRAGMA user_version</code> after the lock is held, not before. That single move removes the window the whole failure depends on: the version check and the DDL are now in the same serialised region, so a second starter blocks on the write lock, then reads version 1 and commits without touching the schema.</p>
+<p>Across 40 trials at 1, 2, 4 and 8 starters, zero startup failures, and exactly one starter per trial performed the migration — the other 7, in the 8-starter trials, took the <code>skipped_version_current</code> path. The cost of the guard is documented rather than incidental: &ldquo;IMMEDIATE causes the database connection to start a new write immediately, without waiting for a write statement. The BEGIN IMMEDIATE might fail with SQLITE_BUSY if another write transaction is already active on another database connection&rdquo; (<a href="https://www.sqlite.org/lang_transaction.html)">https://www.sqlite.org/lang_transaction.html)</a>. In this run the 5 s busy timeout absorbed every collision and no <code>database is locked</code> error appeared at any concurrency level, so what was paid was wait time, not correctness.</p>
+<p>Arm D&rsquo;s guarded repetitions show the other half of the value. The same post-<code>ALTER</code> <code>SIGKILL</code> inside <code>BEGIN IMMEDIATE</code> rolled the DDL back completely in all three repetitions: column absent, no index, <code>user_version</code> 0. The restart migrated cleanly and finished with column, index and <code>user_version</code> 1. The transaction is what makes a kill survivable, because it turns &ldquo;three commits&rdquo; into &ldquo;no commits yet&rdquo;.</p>
+<h2 id="arm-c-one-pragma-is-silent-one-is-loud">Arm C: one PRAGMA is silent, one is loud</h2>
+<p>The startup function usually sets connection PRAGMAs in the same block, which produces the second half of this article&rsquo;s story. The common warning is that these settings are silently ignored inside a transaction. On SQLite 3.53.1 that is true for one of the two tested PRAGMAs and false for the other, and the difference matters because the two failures need different handling.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Call</th>
+					<th>Inside <code>BEGIN IMMEDIATE</code></th>
+					<th>Outside a transaction</th>
+					<th>New connection afterwards</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>PRAGMA foreign_keys=ON</code></td>
+					<td>returns no rows, value stays 0, no error</td>
+					<td>returns no rows, value becomes 1</td>
+					<td>reads 0</td>
+			</tr>
+			<tr>
+					<td><code>PRAGMA journal_mode=WAL</code></td>
+					<td><code>OperationalError: cannot change into wal mode from within a transaction</code></td>
+					<td>returns <code>wal</code></td>
+					<td>reads <code>wal</code></td>
+			</tr>
+	</tbody>
+</table>
+<p>The <code>foreign_keys</code> result is the true silent no-op, and it is documented behaviour rather than a quirk of this build: &ldquo;This pragma is a no-op within a transaction; foreign key constraint enforcement may only be enabled or disabled when there is no pending BEGIN or SAVEPOINT&rdquo; (<a href="https://www.sqlite.org/pragma.html)">https://www.sqlite.org/pragma.html)</a>. A migration that opens its transaction, sets <code>foreign_keys=ON</code>, and commits leaves foreign key enforcement off for that connection with no exception to catch. Nothing in the code path reads the value back, so nothing notices until an orphaned child row makes it visible weeks later — and <code>foreign_keys</code> is per-connection, so the fresh connection in the table reads 0 even after a working connection had set it.</p>
+<p>The <code>journal_mode</code> result contradicts the tidy version of the story. It does not fail silently on this build; it raises. What is quiet about it is the documented shape for the cases that do not raise: &ldquo;The new journal mode is returned. If the journal mode could not be changed, the original journal mode is returned&rdquo; (<a href="https://www.sqlite.org/pragma.html)">https://www.sqlite.org/pragma.html)</a>. Code that calls the pragma for its side effect and discards the return value cannot tell &ldquo;switched to WAL&rdquo; from &ldquo;still in rollback-journal mode&rdquo;, so the failure is invisible unless you compare the string. WAL is also the one of the two that persists: &ldquo;The WAL journaling mode is persistent; after being set it stays in effect across multiple database connections and after closing and reopening the database&rdquo; — which is why the fresh connection reads <code>wal</code> after the outside call and <code>delete</code> before it.</p>
+<p>The practical reading is not &ldquo;PRAGMAs are dangerous&rdquo; but &ldquo;two calls with different lifetimes and different failure modes need two different checks&rdquo;: set <code>journal_mode</code> before the transaction and assert the returned string, set <code>foreign_keys</code> outside any transaction and read the value back on the connection that will use it, and never assume that a committed migration implies either setting is in force.</p>
+<h2 id="the-decision-rule">The decision rule</h2>
+<p>The measurements support a short, specific procedure for a startup migration:</p>
+<ol>
+<li>Open the migration on <code>BEGIN IMMEDIATE</code>, so the write lock is held before the first read.</li>
+<li>Read <code>PRAGMA user_version</code> inside that transaction, not before it.</li>
+<li>Run the DDL and the version bump in the same transaction that read the version, so no committed state exists where the column is present and the version says otherwise.</li>
+<li>Make every statement conditional in your own code — check <code>PRAGMA table_info</code> and <code>PRAGMA index_list</code> before issuing DDL — because SQLite has no <code>IF NOT EXISTS</code> for columns.</li>
+<li>Set <code>journal_mode=WAL</code> before the transaction and assert the returned value; set <code>foreign_keys=ON</code> outside any transaction and read it back on the connection that will run queries.</li>
+<li>Treat <code>SQLITE_BUSY</code> at startup as a retryable wait, and never as a signal to give up on a migration that another process is already applying.</li>
+<li>Do not make a startup migration the only path to a usable store; if it fails, the process should be able to report the version it found and the schema it observed.</li>
+</ol>
+<p>The fourth point deserves emphasis because it is the one that turns a failed race into a permanent one. A conditional DDL that finds the column present and the version stale can repair the version instead of dying — which is the difference between a bad deploy and an unrecoverable one.</p>
+<h2 id="what-this-does-not-measure">What this does not measure</h2>
+<p>Single host, single build: Linux 7.0.0-1020-oracle aarch64 container, 2 vCPU, local disk, SQLite 3.53.1 through CPython 3.12.13&rsquo;s stdlib driver with <code>isolation_level=None</code>. SQLite locking on a network filesystem, in a container with a shared volume, or across hosts is materially different and untested here. Other drivers&rsquo; implicit-transaction handling could change arm A&rsquo;s interleaving, since the whole failure depends on when statements commit.</p>
+<p>The 50 ms gap in arm A is synthetic; arm A0 exists precisely so that the unslowed rate (7 of 10 trials at 8 starters) is reported next to the deterministic one. No trial produced a <code>database is locked</code> error at a 5 s timeout, so migrations that outlast the busy timeout are unmeasured — and a migration that takes longer than the timeout is the case where the guard&rsquo;s cost becomes a different kind of failure.</p>
+<p>Crash injection is <code>SIGKILL</code> on one process, not power loss or a kernel panic, so nothing here speaks to filesystem-level durability or to a crash during the commit itself. The <code>journal_mode</code> finding is a correction to the premise this experiment started from, not a confirmation of it: the proposed claim was that both PRAGMAs are silently ignored inside a transaction, and the measured result is that only <code>foreign_keys</code> is.</p>
+<h2 id="reproduce-it">Reproduce it</h2>
+<p>Everything here is first-party, stdlib only, and runs with no credentials and no network. The orchestrator is <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-migration-double-run-2026/fixture.py">https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-migration-double-run-2026/fixture.py</a>, the per-process migration starter is <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-migration-double-run-2026/worker.py">https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-migration-double-run-2026/worker.py</a>, and the recorded host, versions, driver settings and arm definitions are in <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-migration-double-run-2026/environment.json">https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-migration-double-run-2026/environment.json</a>.</p>
+<p>The 99 raw records behind every number above — one line per trial with per-worker outcomes, exception text and the final schema snapshot — are <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-migration-double-run-2026/results.jsonl">https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-migration-double-run-2026/results.jsonl</a>, and the run&rsquo;s stdout is <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-migration-double-run-2026/run.log">https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-migration-double-run-2026/run.log</a> (the one line that named the run host&rsquo;s absolute output path has been rewritten to the repository-relative one; the status lines are unchanged).</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>TMPDIR<span style="color:#f92672">=</span><span style="color:#66d9ef">$(</span>mktemp -d<span style="color:#66d9ef">)</span> python3 fixture.py --out run.jsonl --reps <span style="color:#ae81ff">10</span>
+</span></span></code></pre></div><p>The script creates its own <code>memmig-*</code> directory inside <code>$TMPDIR</code> and removes only that directory when it finishes, so a <code>$TMPDIR</code> you supply survives the run. <code>--out</code> defaults to a fresh <code>results-&lt;UTC timestamp&gt;.jsonl</code> beside the script and an existing file is never overwritten without <code>--force</code>, which is why the documented command cannot clobber the published <code>results.jsonl</code> in your clone. The 90 trials take about 30 seconds on the host used here, dominated by the 250 ms barrier per trial, and each trial writes its own database file into that private directory, so nothing touches an existing store. To see the failure mode on your own schema, keep the barrier and change the three statements — a migration that succeeds here and fails at two replicas is telling you something about where your version check sits relative to your lock, and about which PRAGMA you set without reading back.</p>
+<p>If your concern is contention rather than a one-time schema change, <a href="https://baeseokjae.github.io/posts/agent-memory-concurrent-write-loss-2026/">https://baeseokjae.github.io/posts/agent-memory-concurrent-write-loss-2026/</a> measures what concurrent writers lose over a shared table, and <a href="https://baeseokjae.github.io/posts/agent-crash-restart-step-replay-2026/">https://baeseokjae.github.io/posts/agent-crash-restart-step-replay-2026/</a> covers what a restart re-runs at the job level; the store layout these migrations act on is described in <a href="https://baeseokjae.github.io/posts/agent-memory-architecture-guide-2026/">https://baeseokjae.github.io/posts/agent-memory-architecture-guide-2026/</a>.</p>
+]]></content:encoded></item></channel></rss>
