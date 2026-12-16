@@ -1,0 +1,238 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Consistent Snapshot Export on RockB</title><link>https://baeseokjae.github.io/tags/consistent-snapshot-export/</link><description>Recent content in Consistent Snapshot Export on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Tue, 15 Dec 2026 09:26:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/consistent-snapshot-export/index.xml" rel="self" type="application/rss+xml"/><item><title>The Export That Skips Facts: OFFSET Pagination on a Moving Memory Store</title><link>https://baeseokjae.github.io/posts/agent-memory-offset-pagination-export-2026/</link><pubDate>Tue, 15 Dec 2026 09:26:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-memory-offset-pagination-export-2026/</guid><description>A 5,000-fact SQLite fixture in WAL mode: OFFSET paging with a fresh autocommit connection per page missed 100 still-live rows in 20 of 20 trials while the export exited 0 and the row count matched exactly. Keyset paging lost none, one held read transaction returned a consistent snapshot, and the same keyset scan missed a backdated insert. Exact SQL, per-arm results and a set-based verifier.</description><content:encoded><![CDATA[<p>A maintenance job runs at 02:00: export the memory store, re-embed every fact, write it back. It pages through <code>facts</code> with <code>SELECT ... ORDER BY id LIMIT 100 OFFSET k</code>, one query per page, autocommit on. The agent keeps writing. A compaction step deletes expired facts behind the job&rsquo;s cursor. The job prints a page count, exits 0, and the operator reconciles <code>COUNT(*)</code> against the source: it matches.</p>
+<p>The new store is then missing rows that were never deleted and never expired. No error was raised, no retry was attempted, and the count that was supposed to prove completeness agreed with an export that lost 100 of them.</p>
+<p>I ran that situation as a controlled fixture: 5,000 facts, page size 100, one SQLite file in WAL mode, three paging strategies, 20 trials per cell, Python&rsquo;s standard <code>sqlite3</code> only, no model and no network. The OFFSET arm lost 100 live rows in every single trial, and the loss was invisible to a row count every single time. That part is not a subtle race. It is arithmetic, and it is worth seeing once before you decide your own export is fine.</p>
+<h2 id="the-arithmetic-behind-a-wrong-page">The arithmetic behind a wrong page</h2>
+<p><code>LIMIT</code> and <code>OFFSET</code> are defined against the result set of the statement you just ran, not against a stored position in the table (<a href="https://www.sqlite.org/lang_select.html)">https://www.sqlite.org/lang_select.html)</a>. That distinction is the whole bug. <code>OFFSET k</code> does not mean &ldquo;continue after the last row I saw&rdquo;; it means &ldquo;throw away the first k rows of whatever the table looks like right now.&rdquo;</p>
+<p>So take a table with ids 1..5000 and a page size of 100. Page 1 runs at offset 0 and returns ids 1..100. Now the compactor deletes ids 1..100 — exactly the rows the export has already copied. Every remaining row shifts back one page. Page 2 runs at offset 100, which now addresses what used to be position 201, and returns ids 201..300. Ids 101..200 were never in a page, are still in the table, and the cursor has stepped over them.</p>
+<p>Every subsequent page is off by exactly 100, so the export stops at 4,900 rows in 50 queries: 49 full pages and a final query at offset 4,900 that returns an empty page against a table that still holds 4,900 rows. Nothing about the control flow looks abnormal, because nothing about it is: the loop did exactly what it was told.</p>
+<h2 id="the-store-under-test">The store under test</h2>
+<p>One table, one file, one host:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-sql" data-lang="sql"><span style="display:flex;"><span><span style="color:#66d9ef">CREATE</span> <span style="color:#66d9ef">TABLE</span> facts(id INTEGER <span style="color:#66d9ef">PRIMARY</span> <span style="color:#66d9ef">KEY</span>, text TEXT, created_at TEXT);
+</span></span><span style="display:flex;"><span><span style="color:#75715e">-- 5,000 rows, ids 1..5000, text &#39;fact-&lt;id&gt;&#39;, synthetic created_at
+</span></span></span><span style="display:flex;"><span>PRAGMA journal_mode<span style="color:#f92672">=</span>WAL;
+</span></span><span style="display:flex;"><span>PRAGMA synchronous<span style="color:#f92672">=</span>NORMAL;
+</span></span></code></pre></div><p>Measured environment: Linux 7.0.0-1020-oracle aarch64, CPython 3.12.3, SQLite library 3.45.1, pysqlite module 2.6.0, page size 100, 155 trials finishing in under a minute on 2026-12-15 between 09:04:34Z and 09:05:25Z. WAL matters for the fixture and for your reasoning: readers do not block the writer, so the compactor can commit while an export connection is open (<a href="https://www.sqlite.org/wal.html)">https://www.sqlite.org/wal.html)</a>.</p>
+<p>Three arms, each paging a 5,000-row table in 100-row pages:</p>
+<p><strong>Arm A — OFFSET, autocommit, connection per page.</strong> This is the shape most maintenance scripts have:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span>k <span style="color:#f92672">=</span> <span style="color:#ae81ff">0</span>
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">while</span> <span style="color:#66d9ef">True</span>:
+</span></span><span style="display:flex;"><span>    c <span style="color:#f92672">=</span> sqlite3<span style="color:#f92672">.</span>connect(path, timeout<span style="color:#f92672">=</span><span style="color:#ae81ff">10</span>)      <span style="color:#75715e"># fresh connection</span>
+</span></span><span style="display:flex;"><span>    rows <span style="color:#f92672">=</span> c<span style="color:#f92672">.</span>execute(<span style="color:#e6db74">&#34;SELECT id,text FROM facts ORDER BY id LIMIT ? OFFSET ?&#34;</span>,
+</span></span><span style="display:flex;"><span>                     (<span style="color:#ae81ff">100</span>, k))<span style="color:#f92672">.</span>fetchall()
+</span></span><span style="display:flex;"><span>    c<span style="color:#f92672">.</span>close()
+</span></span><span style="display:flex;"><span>    out<span style="color:#f92672">.</span>extend(r[<span style="color:#ae81ff">0</span>] <span style="color:#66d9ef">for</span> r <span style="color:#f92672">in</span> rows)
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">if</span> len(rows) <span style="color:#f92672">&lt;</span> <span style="color:#ae81ff">100</span>:
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">break</span>
+</span></span><span style="display:flex;"><span>    k <span style="color:#f92672">+=</span> <span style="color:#ae81ff">100</span>
+</span></span></code></pre></div><p><strong>Arm B — keyset, connection per page.</strong> The cursor is the last id copied, not a count:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span>last <span style="color:#f92672">=</span> <span style="color:#ae81ff">0</span>
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">while</span> <span style="color:#66d9ef">True</span>:
+</span></span><span style="display:flex;"><span>    c <span style="color:#f92672">=</span> sqlite3<span style="color:#f92672">.</span>connect(path, timeout<span style="color:#f92672">=</span><span style="color:#ae81ff">10</span>)
+</span></span><span style="display:flex;"><span>    rows <span style="color:#f92672">=</span> c<span style="color:#f92672">.</span>execute(<span style="color:#e6db74">&#34;SELECT id,text FROM facts WHERE id &gt; ? ORDER BY id LIMIT 100&#34;</span>,
+</span></span><span style="display:flex;"><span>                     (last,))<span style="color:#f92672">.</span>fetchall()
+</span></span><span style="display:flex;"><span>    c<span style="color:#f92672">.</span>close()
+</span></span><span style="display:flex;"><span>    out<span style="color:#f92672">.</span>extend(r[<span style="color:#ae81ff">0</span>] <span style="color:#66d9ef">for</span> r <span style="color:#f92672">in</span> rows)
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">if</span> <span style="color:#f92672">not</span> rows:
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">break</span>
+</span></span><span style="display:flex;"><span>    last <span style="color:#f92672">=</span> rows[<span style="color:#f92672">-</span><span style="color:#ae81ff">1</span>][<span style="color:#ae81ff">0</span>]
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">if</span> len(rows) <span style="color:#f92672">&lt;</span> <span style="color:#ae81ff">100</span>:
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">break</span>
+</span></span></code></pre></div><p><strong>Arm C — one read transaction.</strong> Same SQL as arm A, but the pages are read inside a transaction opened before the first page:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span>c <span style="color:#f92672">=</span> sqlite3<span style="color:#f92672">.</span>connect(path, timeout<span style="color:#f92672">=</span><span style="color:#ae81ff">10</span>, isolation_level<span style="color:#f92672">=</span><span style="color:#66d9ef">None</span>)
+</span></span><span style="display:flex;"><span>c<span style="color:#f92672">.</span>execute(<span style="color:#e6db74">&#34;BEGIN&#34;</span>)                              <span style="color:#75715e"># read transaction held across all pages</span>
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">while</span> <span style="color:#66d9ef">True</span>:
+</span></span><span style="display:flex;"><span>    rows <span style="color:#f92672">=</span> c<span style="color:#f92672">.</span>execute(<span style="color:#e6db74">&#34;SELECT id,text FROM facts ORDER BY id LIMIT ? OFFSET ?&#34;</span>,
+</span></span><span style="display:flex;"><span>                     (<span style="color:#ae81ff">100</span>, k))<span style="color:#f92672">.</span>fetchall()
+</span></span><span style="display:flex;"><span>    out<span style="color:#f92672">.</span>extend(r[<span style="color:#ae81ff">0</span>] <span style="color:#66d9ef">for</span> r <span style="color:#f92672">in</span> rows)
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">if</span> len(rows) <span style="color:#f92672">&lt;</span> <span style="color:#ae81ff">100</span>:
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">break</span>
+</span></span><span style="display:flex;"><span>    k <span style="color:#f92672">+=</span> <span style="color:#ae81ff">100</span>
+</span></span><span style="display:flex;"><span>c<span style="color:#f92672">.</span>execute(<span style="color:#e6db74">&#34;COMMIT&#34;</span>)
+</span></span></code></pre></div><p>Arms A and B connect with the default <code>isolation_level</code>. CPython opens an implicit transaction only before <code>INSERT</code>, <code>UPDATE</code>, <code>DELETE</code> or <code>REPLACE</code>, and performs no implicit transaction handling for a bare <code>SELECT</code>, so each page in A and B is an independent autocommit read that sees the latest committed deletes, including the compactor&rsquo;s. Arm C sets <code>isolation_level=None</code> and wraps every page in one explicit <code>BEGIN</code>..<code>COMMIT</code>, so all of its pages read a single snapshot (<a href="https://docs.python.org/3/library/sqlite3.html)">https://docs.python.org/3/library/sqlite3.html)</a>.</p>
+<p>The primary scenario fires the compactor once: after page 1 returns, a second connection deletes the 100 oldest live rows and commits. The table is then left untouched for the rest of the trial, so any row the export skips stays live until the end. That is the only condition that lets the fixture distinguish a real loss from a legitimate expiry.</p>
+<h2 id="results-the-20-trial-single-delete">Results: the 20-trial single delete</h2>
+<p>Per-trial counts, identical in all 20 trials of each arm:</p>
+<table>
+	<thead>
+			<tr>
+					<th>arm</th>
+					<th>pages</th>
+					<th>rows exported</th>
+					<th>live at end</th>
+					<th>missing live rows</th>
+					<th>skipped-then-deleted</th>
+					<th>duplicates</th>
+					<th>exit code</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>A — OFFSET, autocommit</td>
+					<td>50</td>
+					<td>4,900</td>
+					<td>4,900</td>
+					<td>100</td>
+					<td>0</td>
+					<td>0</td>
+					<td>0</td>
+			</tr>
+			<tr>
+					<td>B — keyset</td>
+					<td>51</td>
+					<td>5,000</td>
+					<td>4,900</td>
+					<td>0</td>
+					<td>0</td>
+					<td>0</td>
+					<td>0</td>
+			</tr>
+			<tr>
+					<td>C — one read transaction</td>
+					<td>51</td>
+					<td>5,000</td>
+					<td>4,900</td>
+					<td>0</td>
+					<td>0</td>
+					<td>0</td>
+					<td>0</td>
+			</tr>
+	</tbody>
+</table>
+<p>Arm A exported 4,900 distinct ids and skipped ids 101..200 — the same 100 rows in all 20 trials, none of which the compactor touched. The set arithmetic is exact, so it is worth naming each set explicitly: the starting set is ids 1..5000; arm A&rsquo;s exported set is those 5,000 starting ids minus <code>{101..200}</code>, which leaves 4,900 ids; the table held 4,900 rows at the end; live-at-end minus exported is <code>{101..200}</code>; and exported minus live-at-end is <code>{1..100}</code>, the rows page 1 copied before the compactor deleted them. No duplicates, no rows that did not exist at the start, no exception. Elapsed time ran from 33 ms to 165 ms per trial, which is to say the defect appears in a job short enough that nobody would call it slow.</p>
+<p>Arm B exported all 5,000 ids, including the 100 that the compactor deleted after they had been copied — correct behaviour for a scan, since it read them while they still existed. It ended with no live row unexported.</p>
+<p>Arm C exported all 5,000 ids as one consistent snapshot. It also includes ids 1..100, which the compactor deleted after page 1, and that is the intended semantics rather than an error: the copy represents the database as of <code>BEGIN</code>. SQLite documents snapshot isolation for WAL readers, where a second connection&rsquo;s committed changes stay invisible to a reader that holds a read transaction (<a href="https://www.sqlite.org/isolation.html)">https://www.sqlite.org/isolation.html)</a>. On this build the documented behaviour and the measurement agree — all 20 trials returned the complete pre-delete set.</p>
+<h2 id="why-the-row-count-agreed">Why the row count agreed</h2>
+<p>In all 20 arm A trials the export returned 4,900 distinct ids and the table held exactly 4,900 live rows at the end. A reconciliation that compares the export against the source <em>at the end of the run</em> passes on a file that is missing 100 facts that were alive the entire time.</p>
+<p>The fixture records this as a boolean, <code>count_match_but_incomplete</code>, and it was true in 20 of 20 trials. A count compared against the starting 5,000 would have caught it; a count compared against the end state — which is what a nightly job naturally does, because the end state is the source it just read — cannot. Counts are a check on truncation, not on completeness.</p>
+<h2 id="the-compactor-that-fires-after-every-page">The compactor that fires after every page</h2>
+<p>Deleting after every page instead of once shows the magnitude, and it also forces a classification that matters more than the number. Same arms, 20 trials, compactor deletes the 100 oldest live rows after each page:</p>
+<table>
+	<thead>
+			<tr>
+					<th>quantity</th>
+					<th>arm A</th>
+					<th>arm B</th>
+					<th>arm C</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>rows exported</td>
+					<td>2,500</td>
+					<td>5,000</td>
+					<td>5,000</td>
+			</tr>
+			<tr>
+					<td>live at end</td>
+					<td>2,500</td>
+					<td>0</td>
+					<td>0</td>
+			</tr>
+			<tr>
+					<td>missing live rows (never deleted, never exported)</td>
+					<td>1,300</td>
+					<td>0</td>
+					<td>0</td>
+			</tr>
+			<tr>
+					<td>skipped but deleted before the run ended</td>
+					<td>1,200</td>
+					<td>—</td>
+					<td>—</td>
+			</tr>
+			<tr>
+					<td>pages</td>
+					<td>26</td>
+					<td>51</td>
+					<td>51</td>
+			</tr>
+	</tbody>
+</table>
+<p>Every starting row is accounted for in arm A: 2,500 exported, 1,300 live at the end and never exported, 1,200 deleted by the compactor before the export reached them. The 2,500 exported rows include 1,300 that were themselves deleted afterwards, so the numbers overlap in a way that is easy to misread — which is exactly why the verifier keeps three separate sets instead of one total.</p>
+<p>The 1,200 rows in arm A&rsquo;s &ldquo;skipped but deleted before the run ended&rdquo; cell are not a defect. They were expired during the run, and a point-in-time copy is allowed to omit them. The 1,300 are a defect, and this scenario cannot by itself separate them from expiry in a way a defender of OFFSET paging could not argue with, because the compactor eventually consumes the table. That is why the primary claim rests on the single-delete trials, where the skipped rows were never deleted, and this one is published as magnitude.</p>
+<h2 id="keyset-paging-has-its-own-gap">Keyset paging has its own gap</h2>
+<p>Keyset paging fixed the offset problem and did not fix completeness in general. The cursor in arm B is a value, so deletes behind it are irrelevant — there is no position to shift. But a value cursor is only as good as the ordering of the column it names.</p>
+<p>The fixture&rsquo;s third scenario pages with <code>WHERE (created_at,id) &gt; (?,?) ORDER BY created_at,id LIMIT 100</code> and, after page 5, inserts one new fact whose <code>created_at</code> is <code>2025-06-01T00:00:00</code> — earlier than every row in the table, so it sorts before the watermark the scan has already passed. The scan missed that row in 20 of 20 trials: 5,000 of 5,001 ids exported, the new row live at the end, never deleted, never copied.</p>
+<p>This is a late-arrival ordering problem, not an offset problem, and the fix is different: it is not about the cursor mechanism but about what the sort key means when new rows can be dated into the past. A backdated fact is not exotic in agent memory — an extractor that derives a fact from an old conversation stamps the conversation&rsquo;s date, not the wall clock — and no paging strategy over a mutable sort key can promise a complete scan of rows that arrive behind it.</p>
+<h2 id="timing-sensitivity">Timing sensitivity</h2>
+<p>To check that the primary result was not an artifact of the exact inter-page moment, five trials per arm ran with the compactor on a 5 ms thread timer instead of a fixed page boundary, deleting 20 oldest live rows per tick:</p>
+<table>
+	<thead>
+			<tr>
+					<th>arm</th>
+					<th>trials</th>
+					<th>rows exported</th>
+					<th>live at end</th>
+					<th>missing live rows</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>A</td>
+					<td>5</td>
+					<td>4,860–4,960</td>
+					<td>4,840–4,940</td>
+					<td>40, 120, 80, 140, 80</td>
+			</tr>
+			<tr>
+					<td>B</td>
+					<td>5</td>
+					<td>5,000</td>
+					<td>4,900–4,960</td>
+					<td>0</td>
+			</tr>
+			<tr>
+					<td>C</td>
+					<td>5</td>
+					<td>5,000</td>
+					<td>4,980</td>
+					<td>0</td>
+			</tr>
+	</tbody>
+</table>
+<p>Arm A left 40 to 140 live-at-end rows unexported per trial, 460 in total, mean 92 — while the compactor had removed only 60 to 160 rows in each run. Skips were the same order of magnitude as deletes, not a rare interleaving, and every trial still exited 0. The missing ids were not at a fixed page boundary this time (701, 901, 1201, 1601, 2901 as the first of each block), which is what a moving cursor produces. Five trials with nondeterministic scheduling is a sensitivity check, not a rate estimate, and I am not quoting a failure percentage from it.</p>
+<h2 id="the-verifier-that-catches-this">The verifier that catches this</h2>
+<p>The reason this defect survives in production is that the obvious check is a count. The fixture&rsquo;s verifier never computes one. It keeps four sets and derives everything else:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span>exported           <span style="color:#f92672">=</span> set(exported_ids)          <span style="color:#75715e"># every id any page returned</span>
+</span></span><span style="display:flex;"><span>live_start         <span style="color:#f92672">=</span> ids_at_start               <span style="color:#75715e"># control snapshot before page 1</span>
+</span></span><span style="display:flex;"><span>deleted_during_run <span style="color:#f92672">=</span> set()                      <span style="color:#75715e"># ids the compactor committed</span>
+</span></span><span style="display:flex;"><span>live_end           <span style="color:#f92672">=</span> ids_now(path)              <span style="color:#75715e"># after the final page</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>missing_live          <span style="color:#f92672">=</span> live_end <span style="color:#f92672">-</span> exported                  <span style="color:#75715e"># the defect signal</span>
+</span></span><span style="display:flex;"><span>skipped_then_deleted  <span style="color:#f92672">=</span> deleted_during_run <span style="color:#f92672">-</span> exported         <span style="color:#75715e"># legitimate; not a defect</span>
+</span></span><span style="display:flex;"><span>extra_exported        <span style="color:#f92672">=</span> exported <span style="color:#f92672">-</span> live_start                 <span style="color:#75715e"># rows that arrived mid-run</span>
+</span></span><span style="display:flex;"><span>duplicates            <span style="color:#f92672">=</span> len(exported_ids) <span style="color:#f92672">-</span> len(exported)
+</span></span><span style="display:flex;"><span>count_matches_but_incomplete <span style="color:#f92672">=</span> (len(exported) <span style="color:#f92672">==</span> len(live_end) <span style="color:#f92672">and</span> bool(missing_live))
+</span></span></code></pre></div><p><code>missing_live</code> is the number to alert on: rows that exist at the end, were never deleted during the run, and were never exported. <code>skipped_then_deleted</code> is a different set and must not be added to it; mixing the two is how a real loss gets explained away as expiry. <code>extra_exported</code> catches the opposite direction, and <code>duplicates</code> catches a cursor that fails to advance on a non-unique key.</p>
+<p>Run that against your own export and the false-positive rate is near zero on a quiescent store: with no writes and no deletes during the run, all four sets collapse to zero and the check passes vacuously. It only has teeth when the store is moving, which is when you need it.</p>
+<h2 id="a-decision-rule-for-memory-maintenance">A decision rule for memory maintenance</h2>
+<ul>
+<li><strong>Point-in-time copy</strong> — open one read transaction before the first page, page inside it, commit at the end. Arm C returned a complete, self-consistent set in 20 of 20 trials, including rows deleted after the snapshot began, which is what a restore or an archive should contain. Cost: a checkpoint can run concurrently with readers, but it must stop when it reaches a page in the WAL past the end mark of any current reader, so frames committed after <code>BEGIN</code> are not reclaimed while the transaction stays open and a multi-minute export grows the WAL for its duration (<a href="https://www.sqlite.org/wal.html)">https://www.sqlite.org/wal.html)</a>. This fixture&rsquo;s runs were under 100 ms and did not measure that growth.</li>
+<li><strong>Resumable scan with a watermark</strong> — keyset paging on a key you can prove monotonic. Arm B lost nothing here because its cursor was a value. It is the right choice when the job may be interrupted and resumed, and the wrong choice when the sort key can be backdated.</li>
+<li><strong>Never OFFSET on a table another process mutates.</strong> Not with a big page size, not with a count check at the end, not because the row count happened to agree. The offset is a claim about a table that has already changed.</li>
+</ul>
+<p>And whichever you pick, verify by set difference against a start snapshot and an end snapshot, keeping deleted ids in their own set, because that is the only check that distinguishes &ldquo;this row expired&rdquo; from &ldquo;this row was never copied&rdquo; after the fact.</p>
+<h2 id="limitations">Limitations</h2>
+<ul>
+<li>One host, one SQLite build (3.45.1, pysqlite 2.6.0), one local file, one process per connection. WAL does not work over a network filesystem, so nothing here transfers to a network-mounted or server-based store.</li>
+<li>Contiguous integer primary keys with no gaps. A real store that has already deleted rows has gaps, and a delete of d rows behind the cursor skips up to d rows at the next boundary — the ratio, not the absolute page, is what generalises.</li>
+<li>A 1:1 ratio of delete size to page size was used in the primary scenario. A 20-row delete with a 100-row page shifts the next window by 20 and skips 20.</li>
+<li><code>created_at</code> in the fixture is synthetic and not strictly monotonic; the backdated-insert scenario tests a row sorting before the whole table, not the harder case of an insert landing inside the remaining page range, which was not measured.</li>
+<li>No production store, no vector store, no embedding step. The re-embedding job in the opening is the motivation, not a component of the test.</li>
+<li>The 5 ms timer runs are nondeterministic by design and reported as a range for five trials, with no confidence interval.</li>
+<li>Arm C&rsquo;s WAL-growth cost is unmeasured; the runs were far too short to show it.</li>
+</ul>
+<p>The result is falsifiable in public: rerun the fixture and read the <code>missing_live</code> column. If arm A does not lose live rows in your environment, if arm B loses the same rows, or if arm C is not a consistent snapshot on your SQLite build, your numbers beat this table and the decision rule above should be rewritten rather than trusted.</p>
+<h2 id="files">Files</h2>
+<p>Everything behind the numbers above, standard library only, no network:</p>
+<ul>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-offset-pagination-export-2026/fixture.py">fixture.py</a> — the four arms, four scenarios and the set-based verifier</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-offset-pagination-export-2026/results.json">results.json</a> — all 155 per-trial records plus the per-arm summary</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-offset-pagination-export-2026/run.log">run.log</a> — the 2026-12-15 console output of the run above</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-offset-pagination-export-2026/method.md">method.md</a> — schema, arms, scenarios, definitions and the rerun command</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-offset-pagination-export-2026/cover.py">cover.py</a> — the chart above, drawn with PIL from the same <code>results.json</code> so it cannot drift from the table</li>
+</ul>
+<p>Reproduce with <code>python3 fixture.py &lt;scratch-dir&gt; 20 5</code>, which writes <code>results.json</code> into the scratch directory. The table is rebuilt from scratch on every trial, so a rerun is a clean measurement rather than a continuation.</p>
+<p>If the export is the step <em>before</em> your rebuild, <a href="https://baeseokjae.github.io/posts/agent-memory-restore-drill-2026/">the restore drill</a> picks up at the point this page ends: what a rebuild does with the rows that did arrive. If you are chasing write-side loss instead, <a href="https://baeseokjae.github.io/posts/agent-memory-concurrent-write-loss-2026/">the concurrent-write test</a> covers updates that overwrite each other, which is a different failure from a reader that never saw the row. <a href="https://baeseokjae.github.io/posts/agent-memory-delete-semantics-test-2026/">The delete-semantics test</a> asks what a delete means inside the store&rsquo;s history, which is not the same question as what an export sees. And <a href="https://baeseokjae.github.io/posts/agent-memory-disk-full-partial-write-2026/">the disk-full partial write</a> is the failure mode that at least leaves a signal in the exit code — the one described here leaves none.</p>
+<p>For where the store itself belongs, <a href="https://baeseokjae.github.io/posts/agent-memory-architecture-guide-2026/">the agent memory architecture guide</a> is the hub for this cluster.</p>
+]]></content:encoded></item></channel></rss>
