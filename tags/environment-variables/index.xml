@@ -1,0 +1,204 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Environment Variables on RockB</title><link>https://baeseokjae.github.io/tags/environment-variables/</link><description>Recent content in Environment Variables on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Thu, 17 Dec 2026 21:12:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/environment-variables/index.xml" rel="self" type="application/rss+xml"/><item><title>The Tool Call That Dies at 128 KiB: Passing Prompts Through argv and Environment Variables</title><link>https://baeseokjae.github.io/posts/agent-tool-argv-env-size-limit-2026/</link><pubDate>Thu, 17 Dec 2026 20:19:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-tool-argv-env-size-limit-2026/</guid><description>A prompt that fits in memory can still be refused by execve. On one 4 KiB-page Linux host a single argument was capped at 131071 bytes, the same payload as an environment value at 131057, and the whole argv+envp block near 2 MiB. Measured with a stdlib fixture, plus the wrapper shapes that fail first.</description><content:encoded><![CDATA[<p>The wrapper works for weeks. Then a retrieval step returns twenty documents instead of three, the assembled prompt crosses a few hundred kilobytes, and the tool call dies with <code>OSError: [Errno 7] Argument list too long: '/usr/bin/python3'</code>. Nothing in the message mentions the prompt. The path in the message is the program you were trying to start, so the first guess is that the binary moved, that the virtualenv broke, or that the sandbox blocked it. The second guess is to move the text into an environment variable, which fails the same way for the same reason.</p>
+<p>This article is about the boundary itself: what <code>execve</code> refuses, at which byte counts, and which wrapper shapes cross it. The numbers come from a stdlib-only fixture that spawns a child process with a payload of increasing size and has the child report the length it actually received. No model and no network were involved, so nothing here is a claim about a model&rsquo;s context window, a vendor&rsquo;s CLI internals, or anyone&rsquo;s error message but the kernel&rsquo;s. The fixture runs in about two and a half seconds on one machine and the scripts are published so you can measure your own host&rsquo;s boundary instead of trusting the one in this article&rsquo;s title.</p>
+<h2 id="the-error-names-the-program-not-the-payload">The error names the program, not the payload</h2>
+<p><code>subprocess.run([helper, prompt, &quot;--json&quot;])</code> is the tidiest wrapper shape there is: one list, no shell, no quoting. The kernel refuses it at the <code>execve</code> call, before <code>helper</code> exists as a process, so the <code>OSError</code> Python raises carries the filename of the program it could not start. On the measured host the exception text was exactly <code>[Errno 7] Argument list too long: '/usr/bin/python3'</code>.</p>
+<p>The shell shape is worse in a specific way. With <code>shell=True</code>, the string is passed to <code>/bin/sh -c</code>, and it is the parent&rsquo;s exec of <code>/bin/sh</code> that the kernel refuses. The exception text then reads <code>[Errno 7] Argument list too long: '/bin/sh'</code>, which is a sentence that looks like a missing shell. The measured shell arm did not reach a shell at all: no <code>/bin/sh</code> process was created, so the failure is one process earlier than most people picture when they read that message. Wrappers that build their own exec after a shell has already started fail one process later, with the shell&rsquo;s own error text, and are outside what this fixture measured.</p>
+<p>The limit also has nothing to do with available memory. A host with 64 GiB free refuses a 200 KiB argument, because the check is a fixed budget per string and per block, not a memory allocation. That is why the failure appears on the day a diff, a transcript or a retrieval result crosses the line, and not on the day anything in the code changed.</p>
+<h2 id="two-ceilings-and-the-constant-behind-the-first-one">Two ceilings, and the constant behind the first one</h2>
+<p>The man page states both limits in one paragraph. <a href="https://man7.org/linux/man-pages/man2/execve.2.html">execve(2)</a> says the total argument and environment size for architectures that support a stack-derived limit is &ldquo;limited to 1/4 of the allowed stack size&rdquo;, with a floor of 32 pages, and then: &ldquo;Additionally, the limit per string is 32 pages (the kernel constant MAX_ARG_STRLEN), and the maximum number of strings is 0x7FFFFFFF.&rdquo;</p>
+<p>The constant is in the kernel headers as a page multiple. <a href="https://raw.githubusercontent.com/torvalds/linux/master/include/uapi/linux/binfmts.h">include/uapi/linux/binfmts.h</a> defines it as <code>#define MAX_ARG_STRLEN (PAGE_SIZE * 32)</code>, with the comment that it &ldquo;is essentially random but serves to prevent the kernel from being unduly impacted by misaddressed pointers.&rdquo;</p>
+<p>At 4 KiB pages that is 131072 bytes, and the terminating NUL is counted inside it — the man page&rsquo;s E2BIG entry says so explicitly: &ldquo;The terminating null byte is counted as part of the string length.&rdquo; A 131072-byte string therefore needs 131073 bytes of budget and is refused. The practical ceiling is 131071 bytes of payload. For an environment entry the string being measured is <code>NAME=VALUE</code>, not the value alone, so the value ceiling is 131072 − <code>len(NAME)</code> − 2: 131057 bytes under the thirteen-byte name measured below. On a kernel built for 16 KiB pages the same constant is 512 KiB; the number in this article&rsquo;s title is a property of the page size on this host, not a universal constant.</p>
+<p>The second ceiling is the whole <code>argv</code> + <code>envp</code> block, which shares one budget. <a href="https://raw.githubusercontent.com/torvalds/linux/master/fs/exec.c">fs/exec.c</a>, in <code>bprm_stack_limits()</code>, computes <code>limit = _STK_LIM / 4 * 3</code>, takes the minimum with <code>bprm-&gt;rlim_stack.rlim_cur / 4</code>, floors it at <code>ARG_MAX</code>, and then notes: &ldquo;We must account for the size of all the argv and envp pointers to the argv and envp strings, since they will also take up space in the stack.&rdquo; The pointer arrays are charged to the same budget as the strings, which is why <code>getconf ARG_MAX</code> and the number you can actually pass are not the same number.</p>
+<h2 id="measured-131071-bytes-accepted-on-argv-131072-refused">Measured: 131071 bytes accepted on argv, 131072 refused</h2>
+<p>The fixture steps a single string through <code>execve</code> via <code>subprocess.run</code> in sixteen sizes from 1 KiB to 256 KiB, once as <code>argv[1]</code> and once as the single value of an environment variable, and the child reports its own received byte count so that a truncated delivery would show up as a shorter value rather than being inferred. Every step either completed with the full length echoed back or failed with the exception recorded.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Payload</th>
+					<th>As one argument</th>
+					<th>As one env value</th>
+					<th>Child received</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>122880 B (120 KiB)</td>
+					<td>ok</td>
+					<td>ok</td>
+					<td>122880</td>
+			</tr>
+			<tr>
+					<td>126976 B (124 KiB)</td>
+					<td>ok</td>
+					<td>ok</td>
+					<td>126976</td>
+			</tr>
+			<tr>
+					<td>131072 B (128 KiB)</td>
+					<td>errno 7</td>
+					<td>errno 7</td>
+					<td>—</td>
+			</tr>
+			<tr>
+					<td>135168 B (132 KiB)</td>
+					<td>errno 7</td>
+					<td>errno 7</td>
+					<td>—</td>
+			</tr>
+			<tr>
+					<td>262144 B (256 KiB)</td>
+					<td>errno 7</td>
+					<td>errno 7</td>
+					<td>—</td>
+			</tr>
+	</tbody>
+</table>
+<p>The two runs agree on every graded step, but the steps are 4096 bytes apart, so a second probe pins the edge at the exact byte with the same child. It shows that the two transports do not share a value ceiling, because the string the kernel measures is not the same string:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Transport</th>
+					<th>Largest accepted</th>
+					<th>First refused</th>
+					<th>String the kernel counts</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>argv[1]</code></td>
+					<td>131071 B</td>
+					<td>131072 B</td>
+					<td>the argument plus its NUL</td>
+			</tr>
+			<tr>
+					<td>env value under <code>ROCKB_PAYLOAD</code> (13 B name)</td>
+					<td>131057 B</td>
+					<td>131058 B</td>
+					<td><code>ROCKB_PAYLOAD=</code> plus the value plus its NUL</td>
+			</tr>
+			<tr>
+					<td>env value under <code>X</code> (1 B name)</td>
+					<td>131069 B</td>
+					<td>131070 B</td>
+					<td><code>X=</code> plus the value plus its NUL</td>
+			</tr>
+	</tbody>
+</table>
+<p>Every cell is a recorded row, and the child reported receiving exactly 131057 bytes under the long name and 131069 under the short one, so the accepted values arrived whole. The two environment ceilings are twelve bytes apart and the two names are twelve bytes apart: one byte of name costs one byte of value, and the two fixed bytes are the <code>=</code> and the NUL. The failure message in every refused row named the interpreter path, not the payload, and the child never started. So the per-string cap does apply to <code>envp</code>, exactly as it does to <code>argv</code> — but the budget it spends includes the name, which is why a wrapper that &ldquo;fixes&rdquo; the problem by exporting a prompt into the environment trades a known ceiling for a slightly smaller one.</p>
+<h2 id="the-environment-is-not-extra-space-it-is-the-same-space">The environment is not extra space; it is the same space</h2>
+<p><code>getconf ARG_MAX</code> on this host reported 2097152 bytes, a quarter of the 8 MiB soft <code>RLIMIT_STACK</code>. The fixture&rsquo;s arm C adds 4096-byte arguments until the block is refused and bisects the count: with the environment it inherited from the research shell it accepted 506 arguments (2072576 bytes of string data) and refused 507 (2076672 bytes), a 24576-byte gap to <code>ARG_MAX</code>.</p>
+<p>To find out where that gap goes, a second probe repeats the same bisection with the environment pinned instead of inherited. <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-tool-argv-env-size-limit-2026/total_probe.py">total_probe.py</a> sets only <code>PATH</code>, then adds one 4096-byte environment value, then a 65536-byte one:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Environment passed</th>
+					<th>4096-byte args accepted</th>
+					<th>String bytes accepted</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>PATH</code> only</td>
+					<td>510</td>
+					<td>2088960</td>
+			</tr>
+			<tr>
+					<td><code>PATH</code> + 4 KiB value</td>
+					<td>509</td>
+					<td>2084864</td>
+			</tr>
+			<tr>
+					<td><code>PATH</code> + 64 KiB value</td>
+					<td>494</td>
+					<td>2023424</td>
+			</tr>
+	</tbody>
+</table>
+<p>With a minimal environment the accepted payload was 2088960 bytes, exactly 8192 below <code>ARG_MAX</code>; the pointer arrays, the string terminators and the executable path are charged to the same budget, which is the accounting <code>bprm_stack_limits()</code> describes. The decomposition of that 8192 bytes was not isolated here and is an inference from the source, not a measurement.</p>
+<p>The gradient is the useful part. Adding 4096 bytes of environment cost exactly one 4096-byte argument; adding 65536 bytes cost exactly sixteen. The environment and the argument list are not two budgets that a wrapper can choose between — every byte exported into the environment is a byte the argument list no longer has, and each string in it still has to fit the same 131072-byte per-string budget, of which the <code>NAME=</code> prefix and the NUL are spent first. The recorded fixture run accepted 506 arguments where the pinned-environment probe accepted 510; four arguments, 16384 bytes, is the size of the environment that run inherited, which is consistent with the probe&rsquo;s gradient but was not measured directly.</p>
+<h2 id="four-wrapper-shapes-at-160-kib">Four wrapper shapes at 160 KiB</h2>
+<p>The reader problem names two ordinary shapes, and the fixture runs both at 160 KiB (163840 bytes), alongside the two shapes that are usually proposed as the fix.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Shape</th>
+					<th>What happens</th>
+					<th>Exit status</th>
+					<th>Child received</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>subprocess.run([py, child, prompt, &quot;argv&quot;])</code></td>
+					<td>parent&rsquo;s exec refused, errno 7</td>
+					<td>—</td>
+					<td>none</td>
+			</tr>
+			<tr>
+					<td><code>subprocess.run(f&quot;{py} {child} {prompt} argv&quot;, shell=True)</code></td>
+					<td>parent&rsquo;s exec of <code>/bin/sh</code> refused, errno 7</td>
+					<td>—</td>
+					<td>none</td>
+			</tr>
+			<tr>
+					<td>prompt on stdin</td>
+					<td>delivered in full</td>
+					<td>0</td>
+					<td>163840</td>
+			</tr>
+			<tr>
+					<td>prompt in a temp file, path as argv</td>
+					<td>delivered in full</td>
+					<td>0</td>
+					<td>163840</td>
+			</tr>
+	</tbody>
+</table>
+<p>Two of the four fail before the child exists; two deliver every byte. The failing rows are not exotic misuse — they are the documented way to call a CLI with a prompt, which is why the same shape shows up in <a href="https://docs.ollama.com/cli">the Ollama CLI reference</a>, where <code>ollama run gemma4 &quot;What's in this image? ...&quot;</code> puts the prompt in a positional argument. The same page also documents the pipe form, <code>echo &quot;Hello world&quot; | ollama run nomic-embed-text</code>, which is the shape that survives a large payload. The limit is the kernel&rsquo;s, not Ollama&rsquo;s; the CLI reference states no size ceiling at all, and <a href="/posts/ollama-api-local-llm-integration-developer-guide-2026/">the API and CLI guide for local models</a> is where the surrounding call surface is documented.</p>
+<h2 id="the-quiet-failure-is-the-one-that-costs-you-an-answer">The quiet failure is the one that costs you an answer</h2>
+<p>A wrapper that has learned about the limit sometimes handles it by shortening the prompt before exec. That shape produces no error at all. In arm E the caller declared 163840 bytes, sent 4096 to keep under the cap, and the child reported receiving 4096: 159744 bytes gone, exit status 0, stderr empty. Nothing in the tool result distinguishes that call from a complete one. The model answers the question it received, and the trajectory looks clean.</p>
+<p>That is the same payload problem as <a href="/posts/agent-tool-result-truncation-loss-2026/">truncation on the way out of a tool</a>, only in the other direction: there the harness shortens what comes back, here the wrapper shortens what goes in, and in both cases the log records success. The only reliable detector is the byte count the child reports, which is why the fixture&rsquo;s child returns its own length and SHA-256 prefix instead of trusting the caller&rsquo;s notion of what it sent. If you take one operational habit from this article, make it that: log the length the receiving process observed, not the length the sending process declared.</p>
+<h2 id="a-wrapper-that-fails-in-the-safe-direction">A wrapper that fails in the safe direction</h2>
+<p>The shape below keeps the positional form for small prompts and refuses to build an oversized <code>argv</code> at all. The size check is the load-bearing part: it fails before <code>execve</code>, and the message carries the payload length so the next reader does not have to rediscover the limit.</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span><span style="color:#f92672">import</span> os
+</span></span><span style="display:flex;"><span><span style="color:#f92672">import</span> subprocess
+</span></span><span style="display:flex;"><span><span style="color:#f92672">import</span> sys
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>PAGE <span style="color:#f92672">=</span> os<span style="color:#f92672">.</span>sysconf(<span style="color:#e6db74">&#34;SC_PAGESIZE&#34;</span>)
+</span></span><span style="display:flex;"><span>MAX_ARG_STRLEN <span style="color:#f92672">=</span> PAGE <span style="color:#f92672">*</span> <span style="color:#ae81ff">32</span>          <span style="color:#75715e"># 131072 on 4 KiB pages; the NUL is inside it</span>
+</span></span><span style="display:flex;"><span>HELPER <span style="color:#f92672">=</span> [<span style="color:#e6db74">&#34;/usr/local/bin/lm-helper&#34;</span>, <span style="color:#e6db74">&#34;--json&#34;</span>]
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">def</span> <span style="color:#a6e22e">run_helper</span>(prompt: str) <span style="color:#f92672">-&gt;</span> subprocess<span style="color:#f92672">.</span>CompletedProcess:
+</span></span><span style="display:flex;"><span>    size <span style="color:#f92672">=</span> len(prompt<span style="color:#f92672">.</span>encode())
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">if</span> size <span style="color:#f92672">&gt;=</span> MAX_ARG_STRLEN:
+</span></span><span style="display:flex;"><span>        <span style="color:#75715e"># Do not shorten. Pass it out of band or fail with the number.</span>
+</span></span><span style="display:flex;"><span>        sys<span style="color:#f92672">.</span>stderr<span style="color:#f92672">.</span>write(
+</span></span><span style="display:flex;"><span>            <span style="color:#e6db74">f</span><span style="color:#e6db74">&#34;prompt is </span><span style="color:#e6db74">{</span>size<span style="color:#e6db74">}</span><span style="color:#e6db74"> bytes, over the </span><span style="color:#e6db74">{</span>MAX_ARG_STRLEN<span style="color:#e6db74">}</span><span style="color:#e6db74">-byte exec limit; &#34;</span>
+</span></span><span style="display:flex;"><span>            <span style="color:#e6db74">&#34;use the stdin form</span><span style="color:#ae81ff">\n</span><span style="color:#e6db74">&#34;</span>
+</span></span><span style="display:flex;"><span>        )
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">raise</span> <span style="color:#a6e22e">SystemExit</span>(<span style="color:#ae81ff">2</span>)
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">return</span> subprocess<span style="color:#f92672">.</span>run(HELPER <span style="color:#f92672">+</span> [prompt], capture_output<span style="color:#f92672">=</span><span style="color:#66d9ef">True</span>, check<span style="color:#f92672">=</span><span style="color:#66d9ef">False</span>)
+</span></span></code></pre></div><p>The same rule in shell, for the CLI shape in the Ollama reference: put the prompt on standard input and leave the argument list holding only flags.</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span><span style="color:#75715e"># refuses at the kernel boundary, with a message that names the payload</span>
+</span></span><span style="display:flex;"><span>bytes<span style="color:#f92672">=</span><span style="color:#66d9ef">$(</span>wc -c &lt; prompt.txt<span style="color:#66d9ef">)</span>
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">if</span> <span style="color:#f92672">[</span> <span style="color:#e6db74">&#34;</span>$bytes<span style="color:#e6db74">&#34;</span> -ge <span style="color:#e6db74">&#34;</span><span style="color:#66d9ef">$(</span>getconf PAGESIZE | awk <span style="color:#e6db74">&#39;{print $1 * 32}&#39;</span><span style="color:#66d9ef">)</span><span style="color:#e6db74">&#34;</span> <span style="color:#f92672">]</span>; <span style="color:#66d9ef">then</span>
+</span></span><span style="display:flex;"><span>  echo <span style="color:#e6db74">&#34;prompt is </span>$bytes<span style="color:#e6db74"> bytes; sending on stdin&#34;</span> &gt;&amp;<span style="color:#ae81ff">2</span>
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">fi</span>
+</span></span><span style="display:flex;"><span>ollama run qwen3:8b &lt; prompt.txt
+</span></span></code></pre></div><p>Three things about the fix are easy to get wrong. First, <code>MAX_ARG_STRLEN</code> is per string, so splitting a long prompt into several arguments does not raise the per-string ceiling — it moves the failure to the total budget, where the practical limit is far below <code>ARG_MAX</code>. Second, the environment is not a second channel: the numbers above show it shares the total budget, and each of its strings is charged to the same 131072-byte cap with the <code>NAME=</code> prefix and NUL counted first, so the value ceiling is the smaller one. Third, a helper that does not read stdin needs a file path or an API request body, not a bigger argument; the wrapper cannot invent that capability, so it has to check for it at wiring time rather than at 2 a.m.</p>
+<h2 id="what-to-check-in-your-own-wrapper">What to check in your own wrapper</h2>
+<ul>
+<li>Find every <code>subprocess</code> call that puts caller-supplied text into the argument list. A prompt, a diff, a transcript, a base64 blob and a JSON body are all the same risk.</li>
+<li>Measure your own boundary instead of copying this article&rsquo;s. The per-string limit is <code>sysconf(SC_PAGESIZE) * 32</code>; the total is a quarter of the soft <code>RLIMIT_STACK</code>, floored at 32 pages, minus the pointer arrays and the environment you pass.</li>
+<li>Check <code>len(payload.encode())</code>, not <code>len(payload)</code>. Multi-byte text crosses the byte limit earlier than the character count suggests.</li>
+<li>Treat <code>errno 7</code> / <code>E2BIG</code> as a payload-size signal. The filename in the exception is the program you failed to start, which is the most misleading part of the message.</li>
+<li>Log the received length in the child and compare it with the sent length. A mismatch with exit status 0 is the only evidence that the quiet shape happened.</li>
+<li>Check what happens after a failure. <a href="/posts/agent-tool-timeout-orphan-process-2026/">A wrapper that fails before the child starts</a> has no orphan to reap and no partial work to clean up, while <a href="/posts/agent-tool-exit-status-false-success-2026/">a wrapper that misreads its own exit status</a> can report the same failure as success — the two failure classes meet in the same harness and need different handling.</li>
+</ul>
+<h2 id="limits-of-this-measurement">Limits of this measurement</h2>
+<p>One host: Linux 7.0.0-1020-oracle on aarch64, glibc 2.39, Python 3.12.3, 4 KiB pages, 8 MiB soft <code>RLIMIT_STACK</code>, <code>/bin/sh</code> pointing at dash. The <code>argv</code> boundary reproduced exactly across the graded runs and the precision probes; the total-block boundary moved by four 4096-byte arguments — 16384 bytes — between the fixture&rsquo;s inherited environment (506 arguments accepted) and the pinned-environment probe (510 accepted). That difference is the budget sharing described above, not a measurement error. The env-value ceiling is not a constant either: two names twelve bytes apart produced ceilings twelve bytes apart, which matches the <code>len(NAME) + 2</code> accounting but was not swept across arbitrary name lengths. The block limit is therefore best treated as &ldquo;about 2 MiB here, minus whatever you put in the environment&rdquo;, and the per-string limit as 131072 bytes of <code>NAME=VALUE</code>, not of value.</p>
+<p>No model was invoked, so the truncation arm measures byte loss and the absence of an error, not a change in answer quality. Only exec-time failures are covered: a wrapper that hands a prompt to a shell that then re-executes it will surface the error one process later, with the shell&rsquo;s own wording. And the topic itself is an editorial experiment rather than an observed search trend — this family of pages has no measured search visibility, so the fixture is the basis for the piece, not a demand estimate.</p>
+<h2 id="sources-and-methodology">Sources and methodology</h2>
+<p>Four remote primary sources were re-opened over HTTPS for this article and are linked where they are used: <a href="https://man7.org/linux/man-pages/man2/execve.2.html">execve(2) from man-pages</a> (retrieved 2026-12-17T20:15:21Z), <a href="https://raw.githubusercontent.com/torvalds/linux/master/include/uapi/linux/binfmts.h">the kernel&rsquo;s <code>binfmts.h</code></a> and <a href="https://raw.githubusercontent.com/torvalds/linux/master/fs/exec.c"><code>fs/exec.c</code></a> on the master branch (2026-12-17T20:15:22Z), and <a href="https://docs.ollama.com/cli">the Ollama CLI reference</a> (2026-12-17T20:15:22Z). Each returned HTTP 200; the quoted sentences were checked against the returned bodies on that date.</p>
+<p>The fixture is <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-tool-argv-env-size-limit-2026/fixture.py">fixture.py</a> plus <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-tool-argv-env-size-limit-2026/child.py">child.py</a>, stdlib only, no network and no model. Run 1&rsquo;s rows are <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-tool-argv-env-size-limit-2026/results.jsonl">results.jsonl</a> with <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-tool-argv-env-size-limit-2026/run.log">run.log</a>; the reproducibility run is <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-tool-argv-env-size-limit-2026/results.run2.jsonl">results.run2.jsonl</a>; the argument-side boundary probe is <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-tool-argv-env-size-limit-2026/precision.jsonl">precision.jsonl</a>; the env-side probe that produced the three-ceiling table is <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-tool-argv-env-size-limit-2026/env_precision.py">env_precision.py</a> with its rows in <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-tool-argv-env-size-limit-2026/env_precision.jsonl">env_precision.jsonl</a> and its timed transcript in <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-tool-argv-env-size-limit-2026/env_precision.log">env_precision.log</a>; the environment is <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-tool-argv-env-size-limit-2026/environment.json">environment.json</a>; the environment-versus-argument probe is <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-tool-argv-env-size-limit-2026/total_probe.jsonl">total_probe.jsonl</a>, and the timed rerun behind the two-and-a-half-second figure is <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-tool-argv-env-size-limit-2026/timing.txt">timing.txt</a> (<code>/usr/bin/time -p</code>, 2.52 s wall, 45 rows, same per-string boundary and both failing shapes). The <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-tool-argv-env-size-limit-2026/README.md">README</a> records the command used for each run. To reproduce, copy the fixture files into an empty directory and run <code>python3 fixture.py</code>; it finishes in seconds and rewrites <code>results.jsonl</code>, <code>run.log</code> and <code>environment.json</code> next to itself. <code>python3 env_precision.py</code> runs the env-side probe in under a second and rewrites <code>env_precision.jsonl</code>. The environment was captured at 2026-12-17T20:04:47Z and both graded runs started within ten seconds of each other.</p>
+]]></content:encoded></item></channel></rss>
