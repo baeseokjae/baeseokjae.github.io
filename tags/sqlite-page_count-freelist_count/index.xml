@@ -1,0 +1,223 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Sqlite Page_count Freelist_count on RockB</title><link>https://baeseokjae.github.io/tags/sqlite-page_count-freelist_count/</link><description>Recent content in Sqlite Page_count Freelist_count on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Thu, 17 Dec 2026 19:52:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/sqlite-page_count-freelist_count/index.xml" rel="self" type="application/rss+xml"/><item><title>Deleting 90% of Your Agent's Memory Freed No Disk: The Freelist, the VACUUM and the Stall</title><link>https://baeseokjae.github.io/posts/agent-memory-vacuum-space-reclaim-2026/</link><pubDate>Thu, 17 Dec 2026 19:25:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-memory-vacuum-space-reclaim-2026/</guid><description>On one host, deleting 90% of a 40,000-fact SQLite store reclaimed zero bytes: the file stayed at 164 MB with 36,085 free pages. Measured: full VACUUM time and writer stall, incremental reclamation, and VACUUM INTO, with the harness published.</description><content:encoded><![CDATA[<p>A memory job that deletes expired facts is easy to trust. The row count drops, the remaining rows still answer, <code>PRAGMA integrity_check</code> prints <code>ok</code>, and the nightly log line says the cleanup succeeded. Every one of those signals is true. None of them is about the file.</p>
+<p>On SQLite with the default <code>auto_vacuum=0</code>, a delete does not give a single page back to the filesystem. The pages move to a freelist inside the same file, and the file keeps the size it reached at its high-water mark. Every backup, every image layer, every off-site upload and every restore then carries those dead pages, and the disk that filled once fills again. When it does, the failure arrives as a write error, not as a storage report — the moment described in <a href="/posts/agent-memory-disk-full-partial-write-2026/">what survives when the disk is full</a>.</p>
+<p>This page is one deterministic measurement of that lifecycle on one host, and of what it costs to undo it. A 40,000-fact store with 2,048-byte payloads was built, 90% of it was deleted, the freed space was refilled with new facts, and then four reclamation paths were timed on the same file: a full <code>VACUUM</code> while idle, a full <code>VACUUM</code> with a live writer, conversion to incremental auto-vacuum followed by bounded <code>PRAGMA incremental_vacuum</code> calls, and <code>VACUUM INTO</code> as a compact copy. The harness, the exact pragmas and the per-arm raw rows are published at the paths listed under Method, so the numbers can be re-run rather than believed.</p>
+<h2 id="what-a-90-delete-leaves-in-the-file">What a 90% delete leaves in the file</h2>
+<p>The fixture seeds 40,000 rows whose payload is derived from <code>sha256(row_id)</code>, so the file is reproducible byte for byte: 164,241,408 bytes, <code>page_size</code> 4096, <code>page_count</code> 40,098, <code>freelist_count</code> 0, <code>auto_vacuum</code> 0, <code>journal_mode</code> delete, 81,920,000 bytes of live payload.</p>
+<p>Deleting 36,000 of those rows in a single transaction took 6,780.8 ms and changed exactly one of the four quantities that matter.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Quantity</th>
+					<th>After insert</th>
+					<th>After deleting 90%</th>
+					<th>Change</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>File bytes</td>
+					<td>164,241,408</td>
+					<td>164,241,408</td>
+					<td>0</td>
+			</tr>
+			<tr>
+					<td><code>page_count</code> × 4096</td>
+					<td>40,098 pages</td>
+					<td>40,098 pages</td>
+					<td>0</td>
+			</tr>
+			<tr>
+					<td><code>freelist_count</code></td>
+					<td>0</td>
+					<td>36,085 pages</td>
+					<td>+36,085</td>
+			</tr>
+			<tr>
+					<td>Live payload bytes</td>
+					<td>81,920,000</td>
+					<td>8,192,000</td>
+					<td>−73,728,000</td>
+			</tr>
+			<tr>
+					<td><code>PRAGMA integrity_check</code></td>
+					<td>ok</td>
+					<td>ok</td>
+					<td>unchanged</td>
+			</tr>
+	</tbody>
+</table>
+<p>That freelist is 147,804,160 bytes — 90.0% of the file — held inside a file that now stores 8,192,000 bytes of facts. The SQLite PRAGMA reference states the rule directly: with auto-vacuum disabled the database file &ldquo;remains the same size&rdquo; and freed pages are &ldquo;reused for subsequent inserts&rdquo;, so &ldquo;no database file space is lost. However, the database file does not shrink&rdquo; (<a href="https://www.sqlite.org/pragma.html#pragma_auto_vacuum">SQLite PRAGMA reference</a>).</p>
+<p>A copy taken immediately after the delete is 164,241,408 bytes: byte-identical in size to the pre-delete original, and 20.05 times the live payload it contains. This is a size measurement, not a consistency test — whether a copy taken under live writes holds all committed rows is a separate problem, measured in <a href="/posts/agent-memory-wal-backup-snapshot-2026/">the WAL backup comparison</a>. Here the capture is complete and still oversized, which is the more common and quieter failure.</p>
+<h2 id="the-freelist-is-not-lost-space-and-that-is-the-problem">The freelist is not lost space, and that is the problem</h2>
+<p>The natural next question is whether those 147 MB are wasted. They are not. Inserting 30,000 new facts — 60,000,000 bytes of payload — into the post-delete file took 6,638.9 ms and grew the file by zero bytes. The freelist absorbed the writes, falling from 36,085 pages to 6,010, and the file ended the arm at 164,241,408 bytes holding 34,000 live rows and 69,632,000 bytes of payload.</p>
+<p>So a non-shrinking file is not automatically a problem. It is a problem in two specific situations:</p>
+<ul>
+<li><strong>The working set shrank permanently.</strong> If the agent&rsquo;s memory moves from 40,000 active facts to 4,000 for good, the high-water mark is now pure overhead that every backup pays for.</li>
+<li><strong>The growth was a burst.</strong> A backfill, a re-index, a bad import or a verbose tool-result table pushes the file to 10× its steady size once. Without reclamation that peak is the file&rsquo;s size forever, because the freelist only serves future inserts.</li>
+</ul>
+<p>In this run the file stopped growing only because the new inserts fit inside the free pages; 6,010 pages (24,616,960 bytes) were still unused at the end, which is roughly 6,000 more rows of this width before growth would resume. That break-even point is arithmetic for this fixture, not a constant: it depends on row width, page fill and the delete pattern. The durable statement is the one from the docs — the file does not shrink — and the operational consequence is that capacity has to be sized on the high-water mark, not on the live row count.</p>
+<h2 id="what-a-full-vacuum-actually-costs">What a full VACUUM actually costs</h2>
+<p><code>VACUUM</code> is the direct answer, and the documentation is unusually plain about its shape: it &ldquo;works by copying the contents of the database into a temporary database file and then overwriting the original with the contents of the temporary file&rdquo;, which is why &ldquo;as much as twice the size of the original database file is required in free disk space&rdquo; (<a href="https://www.sqlite.org/lang_vacuum.html">SQLite VACUUM</a>). The 164 MB file therefore needs a second copy&rsquo;s worth of room before it can be made smaller.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Run</th>
+					<th>Wall time</th>
+					<th>File before</th>
+					<th>File after</th>
+					<th>Bytes reclaimed</th>
+					<th><code>page_count</code> after</th>
+					<th>Peak free-space delta</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>1</td>
+					<td>3,436.1 ms</td>
+					<td>164,241,408</td>
+					<td>16,433,152</td>
+					<td>147,808,256</td>
+					<td>4,012</td>
+					<td>46,600,192</td>
+			</tr>
+			<tr>
+					<td>2</td>
+					<td>3,539.9 ms</td>
+					<td>164,241,408</td>
+					<td>16,433,152</td>
+					<td>147,808,256</td>
+					<td>4,012</td>
+					<td>46,600,192</td>
+			</tr>
+			<tr>
+					<td>3</td>
+					<td>3,626.7 ms</td>
+					<td>164,241,408</td>
+					<td>16,433,152</td>
+					<td>147,808,256</td>
+					<td>4,012</td>
+					<td>30,937,088</td>
+			</tr>
+	</tbody>
+</table>
+<p>Median wall time 3,539.9 ms for 147,808,256 bytes reclaimed, <code>freelist_count</code> 0 afterwards, and the three repeats produced identical sizes. The peak free-space delta was sampled from <code>statvfs</code> every 10 ms on a separate thread, 336–354 samples per run, so it is a lower bound: between 30,937,088 and 46,600,192 bytes, or 0.19–0.28 of the file.</p>
+<p>That last column contradicts the assumption most capacity plans are built on. The documented ceiling is &ldquo;as much as twice the file&rdquo;, but this rewrite is of a database that is 90% empty, so the temporary file it writes is small. A store deleted down to 10% needs far less headroom to compact than the docs&rsquo; worst case suggests — while a store that is mostly live would need close to a full second copy. The honest rule is to check free space against the live size, not against the current file size.</p>
+<p>The other result in that table is the one operators forget to budget for. The compacted file is 16,433,152 bytes for 8,192,000 bytes of live payload: 2.0× the data, because 2,048-byte rows in 4,096-byte pages leave about half of each page unused. Comparing <code>length(payload)</code> to the file size will always show a large gap, even after a perfect compaction. The number to compare is <code>page_count * page_size</code> against what the rows actually need, which is the same arithmetic that makes a &ldquo;the model got slower&rdquo; investigation turn into a page-count reading in <a href="/posts/agent-memory-restore-drill-2026/">the restore drill</a>.</p>
+<h2 id="the-writer-pays-the-whole-rewrite">The writer pays the whole rewrite</h2>
+<p><code>VACUUM</code> is a write operation, and the docs say so: it is &ldquo;a write operation and so if another database connection is holding a lock that prevents writes, then the VACUUM will fail&rdquo;. In practice a memory store&rsquo;s own writer is the connection holding that lock, and the question is not whether it fails but for how long it waits.</p>
+<p>A second process inserted one 512-byte fact every 20 ms into the same file while the parent ran <code>VACUUM</code>. Three runs, varying only the writer&rsquo;s busy timeout:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Run</th>
+					<th>Writer busy timeout</th>
+					<th>Writer attempts</th>
+					<th>Committed</th>
+					<th>Errors</th>
+					<th>Longest writer stall</th>
+					<th><code>VACUUM</code> wall</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>1</td>
+					<td>5.0 s</td>
+					<td>5</td>
+					<td>5</td>
+					<td>none</td>
+					<td>3,221.8 ms</td>
+					<td>3,570.8 ms</td>
+			</tr>
+			<tr>
+					<td>2</td>
+					<td>0.0 s</td>
+					<td>36</td>
+					<td>4</td>
+					<td>32 × <code>SQLITE_BUSY</code></td>
+					<td>3,208.9 ms</td>
+					<td>3,567.6 ms</td>
+			</tr>
+			<tr>
+					<td>3</td>
+					<td>5.0 s</td>
+					<td>4</td>
+					<td>4</td>
+					<td>none</td>
+					<td>3,131.3 ms</td>
+					<td>3,464.0 ms</td>
+			</tr>
+	</tbody>
+</table>
+<p>With a 5-second busy timeout, nothing failed and every attempt committed — the writer simply paid up to 3,221.8 ms of latency, essentially the whole rewrite. With no busy timeout, 32 of 36 attempts died with <code>SQLITE_BUSY</code>, which is the <code>database is locked</code> error most agent frameworks surface as a write failure. The 5-second timeout absorbed the stall here because the rewrite of a 164 MB file took under four seconds; on a larger file, or a slower disk, the same code fails, and the failure is a function of file size rather than of anything the agent did. Python&rsquo;s <code>sqlite3</code> connection <code>timeout</code> defaults to five seconds and is exactly the budget that decides which of the two rows above you get (<a href="https://docs.python.org/3/library/sqlite3.html#sqlite3.connect">Python sqlite3 module</a>).</p>
+<p>This is also why &ldquo;VACUUM blocks writers&rdquo; is too blunt to act on. The measured statement is narrower and more useful: for the duration of the rewrite, the writer&rsquo;s queue is paused; whether that pause becomes an error depends entirely on its retry budget, and the pause is proportional to the bytes being rewritten.</p>
+<h2 id="converting-to-incremental-the-pragma-is-not-the-fix">Converting to incremental: the pragma is not the fix</h2>
+<p>The standard advice is to switch to <code>auto_vacuum=INCREMENTAL</code> and reclaim in small steps, and the documentation explains both halves: in incremental mode &ldquo;the separate incremental_vacuum pragma must be invoked to cause the auto-vacuum to occur&rdquo;, and changing an existing file from <code>none</code> to <code>incremental</code> &ldquo;can only occur when the database is new &hellip; or by running the VACUUM command&rdquo; (<a href="https://www.sqlite.org/pragma.html#pragma_incremental_vacuum">SQLite PRAGMA reference</a>).</p>
+<p>That conversion is not free, and it is the dominant cost of the whole strategy. Setting <code>PRAGMA auto_vacuum=INCREMENTAL</code> and then running <code>VACUUM</code> took 3,465.1 ms and 3,378.3 ms in two runs, reclaimed 147,787,776 bytes, moved the file from 164,241,408 to 16,453,632 bytes with <code>page_count</code> 4,017, and left <code>auto_vacuum</code> reporting 2. In other words the one-time conversion <em>is</em> the full VACUUM, with the same writer stall, and it happens before any bounded reclamation can begin.</p>
+<p>After conversion, deleting 400 of 4,000 surviving rows took 170.1 ms and put 400 pages (1,638,400 bytes) on the freelist. Then the part that is easy to get wrong in Python:</p>
+<ul>
+<li>40 calls to <code>PRAGMA incremental_vacuum(200)</code> without reading the returned rows moved 40 pages of page accounting in 452.17 ms (longest single call 24.99 ms) — <code>page_count</code> 4,017 → 3,977, one page per call — and the file&rsquo;s byte count fell by 163,840 bytes over the 40 calls. In the A/B follow-up on two identical copies the same undrained form moved the same 40 pages but released 0 bytes on disk.</li>
+<li>2 calls to the same pragma with the cursor drained via <code>fetchall()</code> reclaimed all 400 pages and all 1,638,400 bytes in 78.55 ms, the longest call 42.89 ms, with <code>page_count</code> falling monotonically.</li>
+</ul>
+<p>The pragma takes a page count, so 40 calls at <code>incremental_vacuum(200)</code> look as though they should be allowed to release 8,000 pages. They moved 40. The measured rule is therefore narrower than &ldquo;it does nothing&rdquo;: an undrained call releases at most one page, whatever <code>N</code> you pass, and the bytes may not leave the file at all — 163,840 bytes in the corrected run, zero in the A/B copy. The most consistent explanation is that the work happens as the statement&rsquo;s result rows are stepped, so a driver that executes the pragma and throws the cursor away takes a single step and returns a single row; that is an inference that fits these rows rather than something the fixture instrumented. Either way the operational consequence is the same and it is the one that produces the &ldquo;incremental auto-vacuum does nothing on my machine&rdquo; report: size the call against a per-call cost of one page unless you drain the cursor, and drain it — <code>page_count</code> fell monotonically in every drained call, and one call then honoured its whole allowance, which is what makes a small <code>N</code> useful inside a write path.</p>
+<p>The trade is therefore explicit: pay one full rewrite <em>once</em> to convert, then reclaim in bounded steps whose worst-case stall you choose. If you never convert, the incremental pragma is a no-op; if you convert on a schedule you have not measured, you have just moved the stall, not removed it.</p>
+<h2 id="vacuum-into-a-compact-copy-instead-of-a-rewrite">VACUUM INTO: a compact copy instead of a rewrite</h2>
+<p><code>VACUUM INTO</code> is the documented non-write form — it writes the vacuumed database to a new file and leaves the source alone. The VACUUM page&rsquo;s exact clause is that &ldquo;VACUUM (but not VACUUM INTO) is a write operation and so if another database connection is holding a lock that prevents writes, then the VACUUM will fail&rdquo; (<a href="https://www.sqlite.org/lang_vacuum.html">SQLite VACUUM</a>), so a write-preventing lock makes the in-place rewrite fail without making the copy fail. That is a narrower statement than &ldquo;it runs while another connection holds a write lock&rdquo;, which this fixture did not test — a write lock can block the readers too. On the post-delete file it produced the same compact size as the in-place rewrite:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Run</th>
+					<th>Wall time</th>
+					<th>Output bytes</th>
+					<th>Source bytes</th>
+					<th>Peak free-space delta</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>1</td>
+					<td>443.1 ms</td>
+					<td>16,433,152</td>
+					<td>164,241,408</td>
+					<td>16,785,408</td>
+			</tr>
+			<tr>
+					<td>2</td>
+					<td>320.5 ms</td>
+					<td>16,433,152</td>
+					<td>164,241,408</td>
+					<td>24,805,376</td>
+			</tr>
+			<tr>
+					<td>3</td>
+					<td>641.0 ms</td>
+					<td>16,433,152</td>
+					<td>164,241,408</td>
+					<td>23,543,808</td>
+			</tr>
+	</tbody>
+</table>
+<p>Between 320.5 and 641.0 ms, against 3,436.1–3,626.7 ms for the in-place rewrite of the same file: a 5–11× speed-up depending on which repeat is paired with which, with the extremes at 3,436.1/641.0 = 5.4× and 3,626.7/320.5 = 11.3×. The reason is that the result is written once instead of copied back over the source. The source file is untouched afterwards, which makes this the safe shape for a backup or export job: write the compact copy to a second path, move it into place when the writer is quiet.</p>
+<p>It is not a drop-in replacement for reclamation. The original file keeps its high-water mark until something replaces it, so <code>VACUUM INTO</code> solves &ldquo;the copies and the uploads are too big&rdquo; and leaves &ldquo;the live file is too big&rdquo; to a swap you have to perform. And its consistency as a snapshot is out of scope here — that is the question measured in <a href="/posts/agent-memory-wal-backup-snapshot-2026/">the WAL backup comparison</a>, not this one.</p>
+<h2 id="the-arithmetic-to-run-before-the-disk-fills">The arithmetic to run before the disk fills</h2>
+<p>Everything above reduces to a few queries and one decision rule.</p>
+<p>Read the four quantities, not the row count:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-sql" data-lang="sql"><span style="display:flex;"><span><span style="color:#66d9ef">SELECT</span> page_count, freelist_count, page_size,
+</span></span><span style="display:flex;"><span>       page_count <span style="color:#f92672">*</span> page_size <span style="color:#66d9ef">AS</span> file_bytes_estimate
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">FROM</span> pragma_page_count(), pragma_freelist_count(), pragma_page_size();
+</span></span></code></pre></div><p>Then compare <code>freelist_count * page_size</code> with the file size. In this fixture it was 147,804,160 of 164,241,408 bytes — 90% of the file was free pages, and no row count, latency graph or integrity check would have said so. The comparison has a direct cost consequence: a nightly upload of a 164 MB file that holds 8 MB of facts is 20× the transfer it needs to be, and a restore from it is 20× the pages to read, which is why a &ldquo;slow restore after cleanup&rdquo; investigation belongs here rather than in the model&rsquo;s context window.</p>
+<p>The decision rule that survived the measurements:</p>
+<ul>
+<li><strong>Assume the file never shrinks.</strong> Size disk, backups, volume snapshots and image layers on the high-water mark, and treat <code>freelist_count * page_size</code> as bytes you are paying for.</li>
+<li><strong>Do not put a full <code>VACUUM</code> in the agent&rsquo;s write path.</strong> It pauses the writer for the whole rewrite — 3,131.3–3,221.8 ms here at 164 MB — and it fails the writer outright when the retry budget is shorter than the rewrite. Run it in a maintenance window, or not at all.</li>
+<li><strong>If you must reclaim continuously, convert once and step.</strong> The conversion costs a full rewrite (3,378.3–3,465.1 ms here), after which bounded <code>incremental_vacuum(N)</code> calls with a drained cursor reclaimed 400 pages in 2 calls of at most 42.89 ms. Pick <code>N</code> from the stall you can afford, not from the size of the freelist.</li>
+<li><strong>Use <code>VACUUM INTO</code> when the copies are the problem.</strong> 320.5–641.0 ms for a compact 16,433,152-byte copy, with the source untouched.</li>
+<li><strong>Expect roughly 2× overhead over payload even after compaction</strong> (16,433,152 bytes for 8,192,000 bytes here). A file that is twice its payload is not necessarily bloated.</li>
+</ul>
+<p>The last point is the one that changes how the symptom is read. A memory store is not a log file that can be truncated; it is a page file whose size is set by its worst day. Row-level deletion is a correctness operation and it works — the deleted facts are gone, as the row-level test in <a href="/posts/agent-memory-delete-semantics-test-2026/">delete semantics</a> asks, and no write was lost here. Reclaiming the bytes is a separate maintenance operation with its own price, and the two should never be scheduled as if they were the same job.</p>
+<h2 id="method-artifacts-and-limits">Method, artifacts and limits</h2>
+<p>One host: Linux 7.0.0-1020-oracle aarch64, 2 vCPU, Python 3.12.3, <code>sqlite3.sqlite_version</code> 3.45.1 — the build linked into that Python, not the newer library noted when the experiment was planned. One page size (4096), one journal mode (<code>delete</code>, no WAL run), one table, one payload width (2,048 bytes of TEXT), <code>auto_vacuum=0</code> except in the conversion arm. The fixture seeds 40,000 rows with <code>created_at</code>, a namespace column and a <code>sha256(row_id)</code>-derived payload, inserts in batched transactions, and rebuilds identically on each run; the seed and byte totals were identical across runs.</p>
+<p>Timed arms were repeated three times and every row is published rather than a mean; &ldquo;median&rdquo; here means the middle of three. Peak free space is sampled at 10 ms from a thread, so it is a lower bound on the true maximum. The live-writer arm used a 512-byte payload at a 20 ms cadence, not a real agent&rsquo;s mix. The incremental arm needed three passes: the first removed 100% instead of 10% of the rows, the second left the pragma&rsquo;s result rows unread, and a third A/B test on two identical copies established that draining is what releases the full page allowance per call. All three are kept instead of overwritten, because the intermediate results are the finding. The 164 MB fixture is larger than the &ldquo;under 150 MB&rdquo; the plan targeted: 2,048-byte TEXT rows occupy roughly 4,096 bytes of page each, so the file was kept and the deviation reported rather than extrapolated from a smaller store.</p>
+<p>The harness and raw rows are published, so the measurements can be re-run rather than taken on trust: <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-vacuum-space-reclaim-2026/method.py">method.py</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-vacuum-space-reclaim-2026/raw.json">raw.json</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-vacuum-space-reclaim-2026/method_arm_e_corrected.py">method_arm_e_corrected.py</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-vacuum-space-reclaim-2026/arm_e_corrected.json">arm_e_corrected.json</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-vacuum-space-reclaim-2026/method_arm_e_drain.py">method_arm_e_drain.py</a> and <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-vacuum-space-reclaim-2026/arm_e_drain_test.json">arm_e_drain_test.json</a>. The scripts are stdlib-only, use no network, and contain no credentials or personal data.</p>
+<h2 id="where-this-sits-in-the-cluster">Where this sits in the cluster</h2>
+<p>This is the storage lifecycle that ends in <a href="/posts/agent-memory-disk-full-partial-write-2026/">the disk-full write failure</a>, and the reason a restore can be slow while its files are <a href="/posts/agent-memory-restore-drill-2026/">complete</a>. It deliberately does not re-measure the five write-path quantities defined in <a href="/posts/agent-memory-write-path-reliability-2026/">the write-path reliability protocol</a>, which covers whether writes arrive at all rather than how many bytes they leave behind, and it says nothing about concurrent writers losing updates, measured in <a href="/posts/agent-memory-concurrent-write-loss-2026/">the concurrent write test</a>. For where storage sits among the other properties of a memory layer, the <a href="/posts/agent-memory-architecture-guide-2026/">agent memory architecture guide</a> is the hub.</p>
+]]></content:encoded></item></channel></rss>
