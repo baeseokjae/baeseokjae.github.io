@@ -1,0 +1,252 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Orphaned Rows on RockB</title><link>https://baeseokjae.github.io/tags/orphaned-rows/</link><description>Recent content in Orphaned Rows on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Fri, 18 Dec 2026 07:55:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/orphaned-rows/index.xml" rel="self" type="application/rss+xml"/><item><title>Agent Memory After a Delete: Orphaned Edges and the Foreign Key That Was Never Enforced (2026)</title><link>https://baeseokjae.github.io/posts/agent-memory-foreign-key-orphans-2026/</link><pubDate>Fri, 18 Dec 2026 07:48:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-memory-foreign-key-orphans-2026/</guid><description>A 24-cell delete-path matrix on one SQLite 3.53.1 fixture: with the pragma off an ordinary DELETE left 2, 20, 2 and 3 orphaned edge rows and raised nothing, the same pragma at the top of the schema script read 1 there and 0 on the next connection, enabling it later removed 0 of 22 existing orphans, and a facts-JOIN-edges probe returned identical 56-row totals on clean and orphaned stores while an edges-only probe differed 37 vs 35.</description><content:encoded><![CDATA[<p>A support request arrives: a user wants everything the assistant knows about them deleted. The worker runs <code>DELETE FROM facts WHERE scope = 'user:bob'</code>, prints <code>rowcount 13</code>, and reports success. Nobody reads the <code>edges</code> table. Two weeks later a retrieval call still returns projects and people that belong to that user, because the rows carrying those names were never facts — they were edges pointing at facts that no longer exist.</p>
+<p>That is not a bug in the delete statement. It is the shape of SQLite foreign key enforcement: the constraint declared in the schema is inert on any connection that has not turned it on, and turning it on later does not clean up what the inert period produced. This article measures both halves on one fixed fixture — a 24-cell delete-path matrix, a five-step pragma-placement ladder, a repair pass and two retrieval probes — on SQLite 3.53.1 as bundled with CPython 3.12.13. The fixture, both measurement files and the method are linked at the end, so every number below can be re-derived rather than trusted.</p>
+<h2 id="the-schema-the-reader-actually-has">The schema the reader actually has</h2>
+<p>A two-table memory store is the common shape: immutable facts, and edges that attach an entity or a relation to a fact. The fixture uses exactly this, with the cascade a careful author would write:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-sql" data-lang="sql"><span style="display:flex;"><span><span style="color:#66d9ef">CREATE</span> <span style="color:#66d9ef">TABLE</span> facts(id INTEGER <span style="color:#66d9ef">PRIMARY</span> <span style="color:#66d9ef">KEY</span>, <span style="color:#66d9ef">scope</span> TEXT <span style="color:#66d9ef">NOT</span> <span style="color:#66d9ef">NULL</span>, body TEXT <span style="color:#66d9ef">NOT</span> <span style="color:#66d9ef">NULL</span>);
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">CREATE</span> <span style="color:#66d9ef">TABLE</span> edges(id INTEGER <span style="color:#66d9ef">PRIMARY</span> <span style="color:#66d9ef">KEY</span>,
+</span></span><span style="display:flex;"><span>                   fact_id INTEGER <span style="color:#66d9ef">REFERENCES</span> facts(id) <span style="color:#66d9ef">ON</span> <span style="color:#66d9ef">DELETE</span> <span style="color:#66d9ef">CASCADE</span>,
+</span></span><span style="display:flex;"><span>                   entity TEXT <span style="color:#66d9ef">NOT</span> <span style="color:#66d9ef">NULL</span>);
+</span></span></code></pre></div><p>Two variants matter for the matrix: the same <code>REFERENCES</code> without <code>ON DELETE CASCADE</code>, and an <code>edges</code> table where <code>fact_id</code> is a plain integer with no <code>REFERENCES</code> at all. The data is 40 facts across three scopes (<code>user:alice</code>, <code>user:bob</code>, <code>workspace:acme</code>) and 60 edges over eight entity names, written by explicit inserts, with <code>edges.fact_id = (edge_id - 1) % 40 + 1</code>. That formula is why &ldquo;two orphans&rdquo; can be read back as &ldquo;edges 7 and 47&rdquo;, both children of fact 7 — the snapshots publish ids, not totals.</p>
+<h2 id="the-pragma-is-a-connection-setting-not-a-schema-property">The pragma is a connection setting, not a schema property</h2>
+<p>The SQLite documentation is direct about all three properties that matter. On the default: &ldquo;Foreign key constraints are disabled by default (for backwards compatibility), so must be enabled separately for each database connection&rdquo; (<a href="https://www.sqlite.org/foreignkeys.html">Foreign Key Support</a>). On the transaction rule: <code>PRAGMA foreign_keys</code> &ldquo;is a no-op within a transaction; foreign key constraint enforcement may only be enabled or disabled when there is no pending BEGIN or SAVEPOINT&rdquo;, and the same page notes that as of version 3.6.19 the default is OFF but &ldquo;that might change in a future release&rdquo; (<a href="https://www.sqlite.org/pragma.html#pragma_foreign_key_check">PRAGMA</a>). On the failure mode, the foreign key page&rsquo;s own motivation section describes the consequence of an unenforced schema: rows &ldquo;might be deleted from the artist table, leaving orphaned rows in the track table that do not correspond to any of the remaining rows in artist&rdquo; (<a href="https://www.sqlite.org/foreignkeys.html">Foreign Key Support</a>).</p>
+<p>None of that lives in the <code>.db</code> file. <code>REFERENCES</code> is stored in the schema; the enforcement switch is stored per connection, defaults to off, and is set at connect time. There is also a compile-time escape hatch, <code>SQLITE_DEFAULT_FOREIGN_KEYS</code>, documented as determining &ldquo;whether enforcement of foreign key constraints is enabled or disabled by default for new database connections &hellip; Enforcement of foreign key constraints is normally off by default, but if this compile-time parameter is set to 1, enforcement of foreign key constraints will be on by default&rdquo; (<a href="https://www.sqlite.org/compile.html">Compile-time Options</a>). That macro changes the default; it does not make the setting part of the database.</p>
+<p>The build used here was checked rather than assumed. On SQLite 3.53.1 under CPython 3.12.13, a freshly opened connection reports <code>PRAGMA foreign_keys</code> = 0, and <code>PRAGMA compile_options</code> returns 46 entries none of which is <code>SQLITE_DEFAULT_FOREIGN_KEYS</code>. The same host&rsquo;s <code>/usr/bin/python3</code> bundles SQLite 3.45.1, so the version is a property of the interpreter that opened the file, not of the machine — the fixture therefore prints <code>sqlite3.sqlite_version</code> before any measurement, and so should any reproduction of it.</p>
+<h2 id="the-delete-path-matrix-24-cells-four-paths">The delete-path matrix: 24 cells, four paths</h2>
+<p>Each cell is a fresh database file, the same 40-fact store, one schema variant, one delete path, and one connection whose pragma state is explicit. Four paths were chosen because they are the shapes real code takes: delete one fact by id; delete a whole scope; rewrite an entity&rsquo;s edges and then delete the fact; and delete a fact and then re-point an existing edge at the id that was just removed.</p>
+<p>With the pragma never set, an ordinary <code>DELETE</code> is enough to break the store, and nothing complains:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Schema declares</th>
+					<th>Delete path</th>
+					<th>Facts after</th>
+					<th>Edges after</th>
+					<th>Orphaned edges after</th>
+					<th><code>foreign_key_check</code> rows</th>
+					<th>Raised</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>REFERENCES ... ON DELETE CASCADE</code></td>
+					<td>delete fact 7</td>
+					<td>39</td>
+					<td>60</td>
+					<td>2 (edges 7, 47)</td>
+					<td>2</td>
+					<td>none</td>
+			</tr>
+			<tr>
+					<td><code>REFERENCES ... ON DELETE CASCADE</code></td>
+					<td>delete scope <code>user:bob</code></td>
+					<td>27</td>
+					<td>60</td>
+					<td>20</td>
+					<td>20</td>
+					<td>none</td>
+			</tr>
+			<tr>
+					<td><code>REFERENCES ... ON DELETE CASCADE</code></td>
+					<td>rewrite an entity, delete fact 5</td>
+					<td>39</td>
+					<td>60</td>
+					<td>2 (edges 5, 45)</td>
+					<td>2</td>
+					<td>none</td>
+			</tr>
+			<tr>
+					<td><code>REFERENCES ... ON DELETE CASCADE</code></td>
+					<td>delete fact 12, re-point edge 3 at id 12</td>
+					<td>39</td>
+					<td>60</td>
+					<td>3 (edges 3, 12, 52)</td>
+					<td>3</td>
+					<td>none</td>
+			</tr>
+	</tbody>
+</table>
+<p>The <code>REFERENCES</code> without a cascade variant produces the identical four rows at the same counts, because with enforcement off the clause is never consulted: 2, 20, 2 and 3 orphans, no exception on any path. That is the first thing to internalise — the constraint you wrote and the constraint SQLite applies are two different objects, and the one in the file only becomes real when the connection asks for it.</p>
+<p>Turning the pragma on changes what happens to the edges, and where no <code>ON DELETE CASCADE</code> is declared it refuses the parent delete outright:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Schema declares</th>
+					<th>Pragma on connection</th>
+					<th>Orphans after (4 paths)</th>
+					<th>Raised</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>ON DELETE CASCADE</code></td>
+					<td>1</td>
+					<td>0, 0, 0, 0</td>
+					<td>none on the first three paths; <code>IntegrityError: FOREIGN KEY constraint failed</code> on the re-point path</td>
+			</tr>
+			<tr>
+					<td><code>REFERENCES</code>, no cascade</td>
+					<td>1</td>
+					<td>0, 0, 0, 0</td>
+					<td><code>IntegrityError: FOREIGN KEY constraint failed</code> on all four paths</td>
+			</tr>
+			<tr>
+					<td>no <code>REFERENCES</code> at all</td>
+					<td>1</td>
+					<td>2, 20, 2, 3</td>
+					<td>none</td>
+			</tr>
+	</tbody>
+</table>
+<p>On the four no-cascade paths the exception rolled the delete back, so <code>facts</code> stayed at 40 and the count of facts deleted there is zero, not one. The third row is the negative control and the reason the first two rows are attributable to enforcement rather than to the fixture. With no constraint declared, the pragma has nothing to enforce: the same four orphans appear whether it reads 1 or 0, and <code>PRAGMA foreign_key_check</code> returns 0 rows — which means &ldquo;nothing declared&rdquo;, not &ldquo;nothing wrong&rdquo;. A monitoring check that treats an empty <code>foreign_key_check</code> as a clean store will happily bless a schema that never had a foreign key in it.</p>
+<p>The exception class is quoted from CPython&rsquo;s <code>sqlite3</code> module, which surfaces SQLite&rsquo;s error as <code>sqlite3.IntegrityError</code> with the message <code>FOREIGN KEY constraint failed</code>. A Rust, Go or Node binding will raise its own type; the class name is not portable, the constraint failure is.</p>
+<h2 id="three-ways-a-connection-loses-the-pragma">Three ways a connection loses the pragma</h2>
+<p>The most common placement is also the one that looks most correct: the pragma goes at the top of the migration or schema script. It does work there — for that connection. It does not survive the next <code>sqlite3.connect()</code>.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Placement</th>
+					<th>Pragma read back</th>
+					<th>Delete refused</th>
+					<th>Orphans after</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>top of the schema script, then a new connection deletes</td>
+					<td>1 in the writing script, 0 on the new connection</td>
+					<td>no</td>
+					<td>2 (edges 7, 47)</td>
+			</tr>
+			<tr>
+					<td>before any transaction on the deleting connection</td>
+					<td>1</td>
+					<td>no</td>
+					<td>0</td>
+			</tr>
+			<tr>
+					<td>inside <code>BEGIN</code></td>
+					<td>0</td>
+					<td>no</td>
+					<td>2</td>
+			</tr>
+			<tr>
+					<td>after <code>BEGIN</code>, before the <code>DELETE</code></td>
+					<td>0</td>
+					<td>no</td>
+					<td>2</td>
+			</tr>
+			<tr>
+					<td>on 1 of 3 pooled connections</td>
+					<td>1, 0, 0</td>
+					<td>no</td>
+					<td>2 from the unenforced writer; 0 from the enforced one</td>
+			</tr>
+	</tbody>
+</table>
+<p>The two transaction rows are the ones that cost the most debugging time, because the pragma statement itself returns no error. It is accepted, ignored, and the read-back silently shows 0. A developer who puts <code>PRAGMA foreign_keys=ON</code> immediately above the <code>DELETE</code> inside an existing transaction has written a comment with extra steps. The schema-script and pooled rows come from <code>measurement2.json</code>: the first run&rsquo;s versions of those two cells were fixture mistakes, and <code>method.md</code> records them as superseded.</p>
+<p>The pooled case is the one that produces a store nobody can reason about. Three connections, pragma on the first only. The enforced connection deletes fact 7 and the cascade runs correctly: 0 orphans. A second connection, which never set the pragma, deletes fact 9 and leaves edges 9 and 49 behind with no error. A third connection then counts the edges of the entity <code>Hiring Freeze</code> and sees 5 — the correct post-cascade number for that entity, and entirely uninformative about the two orphaned rows sitting in the same file. Partial enforcement does not produce a partially-consistent store that degrades gracefully; it produces a store where the same query answers differently depending on which connection ran it, and nothing in the response says which.</p>
+<h2 id="repairing-a-store-that-already-has-orphans">Repairing a store that already has orphans</h2>
+<p>Enforcement is not retroactive. Two unenforced deletes on the fixture — one fact, one scope — left 22 orphaned edges, and the repair ladder starts there:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Step</th>
+					<th>Orphans</th>
+					<th><code>foreign_key_check</code> rows</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>after two unenforced deletes</td>
+					<td>22</td>
+					<td>22</td>
+			</tr>
+			<tr>
+					<td><code>PRAGMA foreign_keys=ON</code> and nothing else</td>
+					<td>22</td>
+					<td>22</td>
+			</tr>
+			<tr>
+					<td><code>DELETE</code> driven by the check result</td>
+					<td>0</td>
+					<td>0</td>
+			</tr>
+			<tr>
+					<td><code>VACUUM</code></td>
+					<td>0</td>
+					<td>0</td>
+			</tr>
+			<tr>
+					<td>next enforced delete, after repair</td>
+					<td>0</td>
+					<td>0</td>
+			</tr>
+	</tbody>
+</table>
+<p>Enabling the pragma removed exactly nothing, which is what the documentation implies and what the measurement shows: <code>foreign_key_check</code> &ldquo;checks the database, or the table called table-name, for foreign key constraints that are violated&rdquo; and &ldquo;returns one row output for each foreign key violation&rdquo; (<a href="https://www.sqlite.org/pragma.html#pragma_foreign_key_check">PRAGMA</a>). It reports; it does not repair, and the pragma it is often confused with does not either. The 22 rows the check returned are the 22 rows that had to be deleted explicitly — 2 from the single-fact path plus 20 from the scope path, so the number is a sum of chosen deletes, not a sample.</p>
+<p><code>VACUUM</code> is in the ladder because it is the step people reach for when a store &ldquo;looks wrong&rdquo;; it removed nothing, which is expected since it rewrites the file and does not evaluate constraints.</p>
+<p>The order matters, and getting it backwards is the common mistake. Repair first, then enforce: run <code>foreign_key_check</code>, delete the rows it names, re-run it until it returns nothing, and only then switch enforcement on for every connection. If you enforce first, every subsequent write on a connection that does enforce will start failing — and it will fail on operations that have nothing to do with the orphans, because a parent delete will now be refused by children that were supposed to be gone months ago.</p>
+<h2 id="the-retrieval-consequence-the-joined-query-cannot-see-it">The retrieval consequence: the joined query cannot see it</h2>
+<p>The intuitive test — does a retrieval still return the deleted entity? — is answered wrong by the obvious query. After an unenforced delete of fact 7, two probe shapes were run over eight fixed terms, on a clean store and on the orphaned one:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Probe shape</th>
+					<th>Clean store</th>
+					<th>Orphaned store</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>facts JOIN edges</code> on <code>e.fact_id = f.id</code></td>
+					<td>56 rows</td>
+					<td>56 rows</td>
+			</tr>
+			<tr>
+					<td><code>facts LEFT JOIN edges</code> on the same predicate</td>
+					<td>56 rows</td>
+					<td>56 rows</td>
+			</tr>
+			<tr>
+					<td><code>SELECT ... FROM edges WHERE entity LIKE ?</code></td>
+					<td>35 rows</td>
+					<td>37 rows</td>
+			</tr>
+	</tbody>
+</table>
+<p>The joined forms are identical because a join is driven from the parent: an edge whose <code>fact_id</code> matches no row in <code>facts</code> has no parent to be joined to, so it cannot appear in the result at all. The <code>LEFT JOIN</code> does not rescue it either: <code>facts</code> is the left, preserved side of that query, and an orphan edge has no parent row on that side to be emitted with. A test that counts joined rows therefore reports a clean store while the store holds two orphaned edges, and the same test would keep reporting clean after a hundred more.</p>
+<p>The edges-first probe does distinguish them: 37 against 35, with the whole delta carried by one term, <code>Hiring Freeze</code>, at 7 rows on the orphaned store against 5 on the enforced one. Those two extra rows are edges 7 and 47 — the children of the deleted fact — which a reader that queries edges directly still returns, complete with the entity name the user asked to forget. A second check confirms the split between what is deleted and what survives: after the unenforced delete, 0 rows in <code>facts</code> still match the deleted fact&rsquo;s body text, while 7 <code>edges</code> rows match <code>Hiring Freeze</code> and the file holds 60 edges against 39 facts. The text is gone; the relationship is not.</p>
+<p>That is the concrete form of the erasure problem. It is not that the deleted sentence stays in the database — it does not. It is that the join that reconstructs context runs from the wrong side, so a store full of dangling relationships looks coherent from the query the application happens to use.</p>
+<h2 id="what-to-ship">What to ship</h2>
+<ul>
+<li>Set the pragma in the connection factory, before any transaction, on every connection — pool, worker, CLI and test harness alike. If the codebase has more than one place that calls <code>sqlite3.connect()</code>, it has more than one place that can open an unenforced connection.</li>
+</ul>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span><span style="color:#66d9ef">def</span> <span style="color:#a6e22e">connect</span>(path):
+</span></span><span style="display:flex;"><span>    conn <span style="color:#f92672">=</span> sqlite3<span style="color:#f92672">.</span>connect(path, isolation_level<span style="color:#f92672">=</span><span style="color:#66d9ef">None</span>)
+</span></span><span style="display:flex;"><span>    conn<span style="color:#f92672">.</span>execute(<span style="color:#e6db74">&#34;PRAGMA foreign_keys = ON&#34;</span>)   <span style="color:#75715e"># before BEGIN, per connection</span>
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">if</span> conn<span style="color:#f92672">.</span>execute(<span style="color:#e6db74">&#34;PRAGMA foreign_keys&#34;</span>)<span style="color:#f92672">.</span>fetchone()[<span style="color:#ae81ff">0</span>] <span style="color:#f92672">!=</span> <span style="color:#ae81ff">1</span>:
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">raise</span> <span style="color:#a6e22e">RuntimeError</span>(<span style="color:#e6db74">&#34;foreign keys not enforced on this connection&#34;</span>)
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">return</span> conn
+</span></span></code></pre></div><ul>
+<li>Assert it rather than assume it. The read-back is one statement, and it is the only evidence that the pragma landed. A test that opens a connection the way production does and asserts the value catches the transaction-placement mistake at build time instead of at erasure time.</li>
+<li>Repair before you enforce. One migration that runs <code>foreign_key_check</code>, deletes what it reports, repeats until it reports nothing, and then turns enforcement on for the application.</li>
+<li>Assert on the child table after a delete, not the parent. <code>DELETE FROM facts</code> returning 1 tells you nothing about <code>edges</code>; the post-delete check that matters is the count of children of the deleted id, and it should be zero.</li>
+<li>Declare the cascade deliberately. The same enforced delete that raises <code>IntegrityError</code> without <code>ON DELETE CASCADE</code> removes the children cleanly with it; the exception is the safety net, and it is only there when enforcement is on.</li>
+</ul>
+<h2 id="what-sqlite-promises-and-what-it-does-not">What SQLite promises, and what it does not</h2>
+<p>It promises enforcement of declared constraints on statements executed by a connection that has enabled it. It does not promise that a new connection inherits the setting, that a pragma inside a transaction takes effect, that a misplaced or misspelled pragma produces an error, or that enabling enforcement repairs existing rows. The default has been OFF since 3.6.19 and the documentation explicitly reserves the right to change it, which is the reason to set the pragma explicitly instead of relying on the build.</p>
+<p>There is also no partial-credit mode. A pool that sets the pragma on some connections and not others does not average out; it produces the pooled row in the placement table, where one writer cascades and the next leaves orphans and neither reports anything unusual.</p>
+<h2 id="limits-of-this-measurement">Limits of this measurement</h2>
+<p>Single build: every number is from SQLite 3.53.1 under CPython 3.12.13 on Linux, and a build with <code>SQLITE_DEFAULT_FOREIGN_KEYS=1</code> would start with the pragma reading 1. Fixed fixture, chosen paths: 40 facts, 60 edges, four delete paths — the counts are per-path on this fixture and no orphan rate, percentage or claim about real stores may be drawn from them. No framework was tested; whether any particular agent-memory product&rsquo;s migrations declare <code>REFERENCES</code> without setting the pragma is unverified here and is not implied. The first retrieval probe, twelve joined queries, went from 86 to 82 rows on the orphaned store — a drop, not a leak — which is why the published probe is the edge-first form; the joined-form blindness is recorded as a result, not hidden as an inconvenience. Timing, concurrency, rowid reuse and page reclamation are out of scope.</p>
+<h2 id="evidence">Evidence</h2>
+<p>The fixture, both measurement files and the method are first-party outputs of this run and are published with it:</p>
+<ul>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-foreign-key-orphans-2026/fkfix.py">fkfix.py</a> — arms A, B2-B4, C and the first retrieval probe.</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-foreign-key-orphans-2026/fix2.py">fix2.py</a> — corrected B1 and B5, the second retrieval probe and the residual-text check.</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-foreign-key-orphans-2026/measurement.json">measurement.json</a> — all 24 matrix cells with fact and edge ids, exceptions, <code>foreign_key_check</code> rows and retrieval totals.</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-foreign-key-orphans-2026/measurement2.json">measurement2.json</a> — corrected placement cells, the three probe shapes and the residual-text counts.</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-foreign-key-orphans-2026/method.md">method.md</a> — build, fixture, arms, invalidation checks and known gaps, including which cells of the first run are superseded.</li>
+</ul>
+<p>Both scripts create their own stores under <code>$TMPDIR</code> and need no network, no packages and no model. Run them with a CPython 3.12 and read the printed <code>sqlite3.sqlite_version</code> before comparing anything to the tables above.</p>
+<p>Related measurements on the same store and the surrounding problem: <a href="https://baeseokjae.github.io/posts/agent-memory-delete-semantics-test-2026/">what a framework&rsquo;s <code>delete()</code> actually covers</a>, <a href="https://baeseokjae.github.io/posts/agent-memory-concurrent-write-loss-2026/">the contention half of the same database</a>, <a href="https://baeseokjae.github.io/posts/agent-memory-restore-drill-2026/">what a dump restores, orphans included</a>, <a href="https://baeseokjae.github.io/posts/agent-memory-write-path-reliability-2026/">the protocol that asks for post-delete assertions</a>, <a href="https://baeseokjae.github.io/posts/agent-memory-architecture-guide-2026/">the schema this store was modelled on</a>, and <a href="https://baeseokjae.github.io/posts/cognee-empty-memory-recall-2026/">a manual orphan repair in a vendor dataset</a>.</p>
+]]></content:encoded></item></channel></rss>
