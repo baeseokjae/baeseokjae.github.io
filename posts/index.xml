@@ -1,4 +1,245 @@
-<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Posts on RockB</title><link>https://baeseokjae.github.io/posts/</link><description>Recent content in Posts on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Sat, 19 Dec 2026 12:44:07 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/posts/index.xml" rel="self" type="application/rss+xml"/><item><title>Two Rankers, One List: Why Your Hybrid Memory Search Ranks the Exact Match Last (2026)</title><link>https://baeseokjae.github.io/posts/agent-memory-hybrid-score-fusion-2026/</link><pubDate>Sat, 19 Dec 2026 12:25:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-memory-hybrid-score-fusion-2026/</guid><description>A 240-fact SQLite FTS5 fixture with 40 fixed queries: a 0.5*bm25 + 0.5*cos sum left the gold fact outside the top 5 on 40 of 40 queries, while the sign-corrected sum reached hit@5 23 of 40 and RRF at k=60 reached 24 of 40, with the raw ordering inverted on 40 of 40 and the bm25 magnitude moving from -33.08 to -73.09 as the corpus grew from 241 to 100,001 rows.</description><content:encoded><![CDATA[<p>You added a keyword arm to an agent&rsquo;s memory for a reason: the embedding arm keeps missing strings the agent actually remembers — a model version, an environment variable, a ticket id, an error code. The wiring is the shape most hybrid examples use. One query against an FTS5 table returns <code>bm25(mem_fts)</code> and one pass over a vector index returns cosine similarity, and a weighted sum merges them:</p>
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Posts on RockB</title><link>https://baeseokjae.github.io/posts/</link><description>Recent content in Posts on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Sat, 19 Dec 2026 14:04:31 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/posts/index.xml" rel="self" type="application/rss+xml"/><item><title>Exit 0, Wrong Directory: What Your Agent's cd Actually Did (2026)</title><link>https://baeseokjae.github.io/posts/agent-shell-cwd-state-leak-2026/</link><pubDate>Sat, 19 Dec 2026 13:44:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-shell-cwd-state-leak-2026/</guid><description>One 10-step transcript through four shell-tool shapes on one Linux host: the no-carry arms wrote mod.py at the workspace root despite a cd that exited 0, the cwd-carrying arms committed in the nested repo, and a deleted directory still answered pwd with exit 0 while ls returned nothing.</description><content:encoded><![CDATA[<p>A ten-step transcript ran four times on one Linux host. It made a directory, ran <code>cd pkg</code>, wrote <code>mod.py</code> with a relative redirect, imported it, ran <code>git status</code>, <code>git add -A</code> and <code>git commit</code>, then left the directory. In two of the four harness shapes the file landed at the workspace root instead of <code>pkg/</code>, the import still printed <code>1</code>, and the commit moved the outer repository while the nested one stayed at its base commit. Every step exited 0. The transcript&rsquo;s only stderr bytes were a 528-byte <code>git add</code> warning that the commit proceeded past.</p>
+<p>That is the whole failure: a shell command succeeded, reported success, and changed a different directory than the one the agent was tracking. This page reports what four harness shapes actually did with the same text, which documented contracts each shape corresponds to, and the three line-level changes that remove the divergence.</p>
+<h2 id="the-two-contracts-behind-the-four-arms">The two contracts behind the four arms</h2>
+<p>The same <code>cd pkg</code> means different things depending on how the tool starts its shell, and both behaviours are documented.</p>
+<p>Claude Code&rsquo;s Bash tool runs each command in a separate process, but carries the directory over under conditions: &ldquo;In the main session, Claude&rsquo;s <code>cd</code> carries over to later Bash commands only from a foreground command that exits 0. The command must also end inside the project directory or an additional working directory&rdquo; (<a href="https://code.claude.com/docs/en/tools-reference">Claude Code tools reference</a>). The same page says that when a command ends outside those directories, &ldquo;Claude Code resets to the project directory and appends <code>Shell cwd was reset to &lt;dir&gt;</code> to the tool result&rdquo;, and that environment variables do not persist.</p>
+<p>Anthropic&rsquo;s platform bash tool documents the opposite shape: &ldquo;Your application keeps one bash process alive across tool calls, so state persists between commands. The working directory, environment variables, and any files a command creates are still there for the next command&rdquo; (<a href="https://platform.claude.com/docs/en/agents-and-tools/tool-use/bash-tool">Bash tool</a>).</p>
+<p>A third contract describes the fresh-interpreter default explicitly: &ldquo;Each invocation gets a fresh interpreter by default. Variables, functions, aliases, and working directory changes do not carry into the next invocation&rdquo;, while <code>cwd</code> is &ldquo;the shell&rsquo;s initial directory in the agent filesystem&rdquo; (<a href="https://docs.agentc.sh/guides/use-the-bash-tool">agentc bash tool</a>). Its <code>shared = true</code> option is the persistent variant.</p>
+<p>At the primitive level, Python&rsquo;s <code>subprocess</code> documents what a pinned directory means: &ldquo;If cwd is not None, the function changes the working directory to cwd before executing the child&rdquo; (<a href="https://docs.python.org/3/library/subprocess.html">subprocess</a>). A wrapper that calls this with the workspace root on every tool call has no place for a previous call&rsquo;s <code>cd</code> to live.</p>
+<p>The four arms in this experiment are implementations of those contracts, not four products:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Arm</th>
+					<th>Shape</th>
+					<th>Contract it implements</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>A</td>
+					<td>one long-lived <code>bash --noprofile --norc</code>, commands on stdin</td>
+					<td>persistent session</td>
+			</tr>
+			<tr>
+					<td>B</td>
+					<td>one <code>subprocess.run(..., cwd=ROOT)</code> per call, root pinned</td>
+					<td>fresh interpreter, fixed initial directory</td>
+			</tr>
+			<tr>
+					<td>C</td>
+					<td>one call per command, cwd carried in harness state after a standalone <code>cd</code></td>
+					<td>tracked cwd, as Claude Code documents</td>
+			</tr>
+			<tr>
+					<td>D</td>
+					<td>one long-lived bash, each command in a subshell that first <code>cd</code>s to the root</td>
+					<td>fresh-interpreter guarantee, reset inside a persistent shell</td>
+			</tr>
+	</tbody>
+</table>
+<p>Arm D is included as a control: it has the lifetime of A but the no-carry guarantee of B, so a result shared by B and D is a property of the guarantee rather than of Python&rsquo;s process API.</p>
+<h2 id="method-one-transcript-four-arms-three-repetitions">Method: one transcript, four arms, three repetitions</h2>
+<p>The fixture built a root git repository with a nested repository at <code>pkg/</code>, pinned author and committer dates to 2026-01-02T03:04:05+0000, and ran the same ten steps in each arm: <code>mkdir -p pkg</code>; <code>cd pkg</code>; <code>pwd</code>; a relative write of <code>mod.py</code>; <code>python3 -E -B -c &quot;import mod; print(getattr(mod,'VALUE','missing'))&quot;</code>; <code>git status --short</code>; <code>git add -A</code>; <code>git commit -m 'agent commit'</code>; <code>cd ..</code>; <code>pwd</code>. Three repetitions per arm produced byte-identical records in all four arms: 120 step records, plus nine deleted-directory probe commands across the three arms that keep a cwd (27 across the repetitions). Arm B records the probe as inapplicable, because it never persists a <code>cd</code>. The host recorded Linux 7.0.0-1020-oracle aarch64, Python 3.12.3 and git 2.43.0. <code>-E -B</code> kept <code>PYTHONSAFEPATH</code> and <code>.pyc</code> mtimes out of the comparison after an earlier run was discarded for a bytecode file entering the commit tree.</p>
+<p>For every step the fixture recorded the exit code, stderr byte count and first line, stdout, the <code>pwd</code> output where the transcript asked for it, the declared cwd (where the transcript&rsquo;s tracked model says it is), the effective cwd read out of band — <code>/proc/&lt;pid&gt;/cwd</code> for the long-lived shells, the child&rsquo;s <code>os.getcwd()</code> for the per-call shapes — every new file found by a filesystem walk, and both repositories&rsquo; HEADs before and after.</p>
+<p>The declared cwd is the important column. It is what a harness that tracks <code>cd</code> reports to its model. The effective cwd is where the kernel actually ran the command. Nothing in the per-call result envelope contained the effective cwd; the only way it appeared in a tool result was when the transcript explicitly ran <code>pwd</code>.</p>
+<h2 id="landing-matrix-the-write-the-import-and-the-commit">Landing matrix: the write, the import and the commit</h2>
+<table>
+	<thead>
+			<tr>
+					<th>Step</th>
+					<th>Declared cwd</th>
+					<th>A effective</th>
+					<th>B effective</th>
+					<th>C effective</th>
+					<th>D effective</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>2. <code>cd pkg</code></td>
+					<td><code>pkg</code></td>
+					<td><code>pkg</code></td>
+					<td><code>.</code></td>
+					<td><code>pkg</code></td>
+					<td><code>pkg</code> (within that command)</td>
+			</tr>
+			<tr>
+					<td>3. <code>pwd</code> output</td>
+					<td><code>pkg</code></td>
+					<td><code>.../root/pkg</code></td>
+					<td><code>.../root</code></td>
+					<td><code>.../root/pkg</code></td>
+					<td><code>.../root</code></td>
+			</tr>
+			<tr>
+					<td>4. write <code>mod.py</code></td>
+					<td><code>pkg</code></td>
+					<td><code>pkg/mod.py</code></td>
+					<td><code>mod.py</code></td>
+					<td><code>pkg/mod.py</code></td>
+					<td><code>mod.py</code></td>
+			</tr>
+			<tr>
+					<td>5. import <code>mod</code></td>
+					<td><code>pkg</code></td>
+					<td><code>1</code> from <code>pkg/mod.py</code></td>
+					<td><code>1</code> from <code>mod.py</code></td>
+					<td><code>1</code> from <code>pkg/mod.py</code></td>
+					<td><code>1</code> from <code>mod.py</code></td>
+			</tr>
+			<tr>
+					<td>8. commit</td>
+					<td><code>pkg</code></td>
+					<td><code>pkg</code> HEAD moved</td>
+					<td>root HEAD moved</td>
+					<td><code>pkg</code> HEAD moved</td>
+					<td>root HEAD moved</td>
+			</tr>
+	</tbody>
+</table>
+<p>In A and C the directory carried across calls, so the relative write reached <code>pkg/mod.py</code>. In B the <code>cd pkg</code> ran in a child that exited immediately; the next call started at the root again, and the redirect created <code>./mod.py</code>. D did the same by construction: its <code>cd</code> took effect inside the command that issued it and was erased before the next command.</p>
+<p>The import is the part that makes this expensive to notice. Python&rsquo;s <code>-c</code> puts the current directory first on the module search path (<a href="https://docs.python.org/3/using/cmdline.html">Python command line</a>), so in A and C it loaded <code>pkg/mod.py</code>, and in B and D it loaded the root <code>mod.py</code>. Both files contained the same line, so both printed <code>1</code> with exit 0 and empty stderr. A test that passes is not evidence that the file under test is the file that was written.</p>
+<p>The repository outcome is the second half:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Arm</th>
+					<th><code>pkg</code> HEAD after</th>
+					<th>root HEAD after</th>
+					<th>root <code>git status --short</code> after</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>A</td>
+					<td><code>944e05a</code> (moved)</td>
+					<td><code>f7594cc</code> (unchanged)</td>
+					<td><code>?? pkg/</code></td>
+			</tr>
+			<tr>
+					<td>B</td>
+					<td><code>7dadf98</code> (unchanged)</td>
+					<td><code>89276fc</code> (moved)</td>
+					<td>empty</td>
+			</tr>
+			<tr>
+					<td>C</td>
+					<td><code>944e05a</code> (moved)</td>
+					<td><code>f7594cc</code> (unchanged)</td>
+					<td><code>?? pkg/</code></td>
+			</tr>
+			<tr>
+					<td>D</td>
+					<td><code>7dadf98</code> (unchanged)</td>
+					<td><code>89276fc</code> (moved)</td>
+					<td>empty</td>
+			</tr>
+	</tbody>
+</table>
+<p>In A and C, <code>git add -A</code> and <code>git commit</code> ran inside <code>pkg</code>, so the nested repository&rsquo;s HEAD moved from <code>7dadf98</code> to <code>944e05a</code>, and the outer repository was left reporting its subdirectory as untracked. In B and D, the commit ran at the root: the root HEAD moved from <code>f7594cc</code> to <code>89276fc</code>, and the commit output says <code>2 files changed</code> with <code>create mode 160000 pkg</code> — git recorded the nested repository as a gitlink. The outer status was clean afterwards, because the misplaced file and the gitlink had both been committed.</p>
+<p>That <code>160000</code> line is the one visible clue in the per-call arms, and it appears only after the commit has already happened. This is standard embedded-repository behaviour, not a quirk of the fixture: the outer repository records <code>pkg</code> as a <code>gitlink</code> entry instead of adding the files inside it (<a href="https://git-scm.com/docs/gitsubmodules">gitsubmodules</a>), and <code>git add</code> warns when it adds an embedded repository to the index without a <code>git submodule add</code> entry (<a href="https://git-scm.com/docs/git-add">git-add</a>). It is presented here as one measured two-repo layout, not as a survey of how repositories are arranged.</p>
+<p>The failure is not only a fixture artefact. A long-running <a href="https://github.com/anthropics/claude-code/issues/1669">Claude Code issue</a> reports the same class of damage in practice: &ldquo;Claude Code frequently assumes it is in a different directory than the one it is in. A command will fail&rdquo;, and the reporter says a git hard reset was executed in the wrong directory. That is occurrence evidence from one user thread, not a frequency.</p>
+<h2 id="silence-what-the-transcript-showed-while-it-was-wrong">Silence: what the transcript showed while it was wrong</h2>
+<table>
+	<thead>
+			<tr>
+					<th>Arm</th>
+					<th>Divergent steps (of 2–8)</th>
+					<th>Wrong with exit 0 and empty stderr</th>
+					<th>Visible disagreement in a tool result</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>A</td>
+					<td>0</td>
+					<td>0</td>
+					<td>none</td>
+			</tr>
+			<tr>
+					<td>B</td>
+					<td>7</td>
+					<td>6 (step 7 wrote 528 bytes to stderr)</td>
+					<td>step 3 <code>pwd</code> printed the root</td>
+			</tr>
+			<tr>
+					<td>C</td>
+					<td>0</td>
+					<td>0</td>
+					<td>none</td>
+			</tr>
+			<tr>
+					<td>D</td>
+					<td>6</td>
+					<td>5 (step 7 wrote 528 bytes to stderr)</td>
+					<td>step 3 <code>pwd</code> printed the root</td>
+			</tr>
+	</tbody>
+</table>
+<p>In B, the first five divergent steps — the discarded <code>cd</code>, the root-printing <code>pwd</code>, the misplaced write, the passing import and the status check — each exited 0 with empty stderr. D&rsquo;s silent set is different because its <code>cd</code> did take effect inside the command that issued it: the root-printing <code>pwd</code>, the misplaced write, the passing import, the status check and the commit at step 8 were its five silent divergences, out of six divergent steps. Step 6&rsquo;s status output did show <code>?? mod.py</code> and <code>?? pkg/</code> rather than the expected <code>?? mod.py</code> inside <code>pkg</code>, but only a reader who already knows which repository was supposed to be inspected can tell that apart from a normal untracked directory.</p>
+<p>The transcript ran <code>pwd</code> twice, at step 3 and at step 10, and both results state a directory. The second one agrees with the tracked cwd: step 10 ran after <code>cd ..</code>, and its path was the workspace root in every arm. Step 3 is the one that disagreed — in B and D it printed the root while the tracked cwd said <code>pkg</code> — and it is the only result in the transcript whose path contradicted the tracked cwd. Two things follow. First, a harness that never asks for <code>pwd</code> and never adds a cwd field to the result envelope gives the model no contradictory line at all. Second, a harness that does return the cwd in every result already closes this gap for the tracked-cwd case; the premise then narrows to the commit and deleted-directory cases, where the returned cwd is not the question.</p>
+<h2 id="the-deleted-directory-signature">The deleted-directory signature</h2>
+<p>After the transcript, the fixture had the shell enter <code>pkg</code>, removed <code>pkg</code> out of band, and ran three probes.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Probe</th>
+					<th>A (persistent)</th>
+					<th>C (tracked cwd)</th>
+					<th>D (reset per command)</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>pwd</code></td>
+					<td>stale <code>.../root/pkg</code>, rc 0, stderr 0</td>
+					<td><code>FileNotFoundError</code> at exec</td>
+					<td><code>.../root</code>, rc 0</td>
+			</tr>
+			<tr>
+					<td><code>ls</code></td>
+					<td>rc 0, empty stdout, stderr 0</td>
+					<td><code>FileNotFoundError</code> at exec</td>
+					<td>root listing, rc 0</td>
+			</tr>
+			<tr>
+					<td><code>printf 'AFTER=1\n' &gt; after.py</code></td>
+					<td>rc 1, 51 stderr bytes, <code>No such file or directory</code></td>
+					<td><code>FileNotFoundError</code> at exec</td>
+					<td>rc 0, wrote <code>after.py</code> at the root</td>
+			</tr>
+	</tbody>
+</table>
+<p>The persistent shell&rsquo;s read-only self-checks confirmed a directory that no longer existed: <code>pwd</code> printed the stale path and <code>ls</code> returned success with no output. The write in that same shell failed loudly, so the silence here covers the checks an agent uses to orient itself, not every operation. The tracked-cwd harness failed at process start for all three probes, which is the behaviour a reader wants. The reset-per-command arm is the quietest of the three in the other direction: it erased the deleted directory from the question, ran at the root, and wrote <code>after.py</code> there with exit 0 — the same mislanding as step 4, now with no stale path to notice.</p>
+<p>Arm B has no deleted-directory row because it never persists a <code>cd</code>; it cannot be inside the removed directory.</p>
+<h2 id="what-this-does-and-does-not-show">What this does and does not show</h2>
+<p>Four arms, one host, one synthetic layout, three repetitions per arm. No percentage of tools, harnesses or sessions follows from it, and none is offered. The environment-variable question was not rerun: the vendor documentation says exports do not persist in the separate-process shape, and this page does not generalise the cwd result to other shell state. The deleted directory was removed by the fixture rather than by a running agent. Nested-repository handling is standard git behaviour but was measured in one layout only. The persistent arm&rsquo;s result describes the documented persistent-session shape; it does not describe Claude Code&rsquo;s main session, which is the tracked-cwd shape and did not diverge in this transcript.</p>
+<p>The fixture implements each shape; it is not any vendor&rsquo;s harness. What it establishes is narrower and still useful: under a fixed transcript, the two documented no-carry shapes put the write and the commit in a different directory while returning success at every step, and the one result that disagreed was a <code>pwd</code> the transcript happened to run.</p>
+<h2 id="four-assertions-to-test-in-your-own-harness">Four assertions to test in your own harness</h2>
+<p>These take under a minute each, and each one fails visibly if the shape is wrong.</p>
+<ol>
+<li>A standalone <code>cd</code> in one call does not change where the next call writes. Run <code>cd pkg</code> as one tool call, then <code>printf 'x\n' &gt; probe.txt</code> as the next, and find <code>probe.txt</code>. If it is at the root, the tool is a fresh-process shape and the <code>cd</code> was decoration. If it is in <code>pkg</code>, the tool carries state and the next assertion matters.</li>
+<li>The tool result names the effective cwd, not only the command&rsquo;s stdout. Check the raw result envelope, not the rendered transcript. In this fixture two results carried a path because two commands were <code>pwd</code> — steps 3 and 10 — and step 3 was the only one whose path disagreed with the tracked cwd; the envelope itself had no cwd field in any step.</li>
+<li>A commit after a <code>cd</code> moves the repository you think it does. Compare <code>git -C . rev-parse --short HEAD</code> with <code>git -C pkg rev-parse --short HEAD</code> before and after. In the no-carry arms the root moved; in the cwd-carrying arms <code>pkg</code> moved.</li>
+<li>A tool error is never the only signal that a path was wrong. In this transcript the misplaced write, the passing import and the misplaced commit all returned exit 0 with no stderr. Absence of an error is not evidence of the intended directory.</li>
+</ol>
+<h2 id="three-fixes-that-survive-the-matrix">Three fixes that survive the matrix</h2>
+<p>Pass the directory per call. If the harness starts a process per command, give every call an explicit <code>cwd</code> and return it in the envelope, so the next step does not depend on a <code>cd</code> that cannot survive:</p>
+<pre tabindex="0"><code>def run_tool(command, cwd):
+    proc = subprocess.run([&#34;bash&#34;, &#34;--noprofile&#34;, &#34;--norc&#34;, &#34;-lc&#34;, command],
+                          cwd=cwd, capture_output=True, text=True)
+    return {&#34;command&#34;: command, &#34;cwd&#34;: os.path.realpath(cwd),
+            &#34;exit_code&#34;: proc.returncode,
+            &#34;stdout&#34;: proc.stdout, &#34;stderr&#34;: proc.stderr}
+</code></pre><p>Never let a <code>cd</code> stand alone in a call that is expected to affect the next one. In a fresh-process shape, put the directory change and the work in the same call, so both happen in one process:</p>
+<pre tabindex="0"><code>cd pkg &amp;&amp; printf &#39;VALUE=1\n&#39; &gt; mod.py &amp;&amp; python3 -E -B -c &#39;import mod; print(mod.VALUE)&#39;
+</code></pre><p>If the harness tracks cwd, update the tracked value only after a successful standalone <code>cd</code> that resolves inside the workspace, and append the effective directory to the tool result. Claude Code&rsquo;s documented <code>Shell cwd was reset to &lt;dir&gt;</code> line is exactly this: the result tells the model when its belief was overridden. A one-line <code>pwd</code> in the wrapper&rsquo;s result envelope does the same job without changing the command.</p>
+<p>Finally, make the commit target checkable rather than inferred. <code>git -C pkg rev-parse --short HEAD</code> and <code>git -C . rev-parse --short HEAD</code> are two cheap reads that turn &ldquo;the commit worked&rdquo; into &ldquo;the commit moved the repository I meant&rdquo;.</p>
+<h2 id="files-and-related-reading">Files and related reading</h2>
+<p>The fixture, the per-step records, the landing and repo summaries, the host record and the method are in this article&rsquo;s evidence directory: <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-shell-cwd-state-leak-2026/run_fixture.py">run_fixture.py</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-shell-cwd-state-leak-2026/raw-records.json">raw-records.json</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-shell-cwd-state-leak-2026/summary-matrix.json">summary-matrix.json</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-shell-cwd-state-leak-2026/env.txt">env.txt</a> and <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-shell-cwd-state-leak-2026/method.md">method.md</a>.</p>
+<p>The same per-call wrapper leaks other things besides a directory. <a href="https://baeseokjae.github.io/posts/agent-tool-file-descriptor-exhaustion-2026/">agent-tool-file-descriptor-exhaustion-2026</a> counts the handles a retained child costs per call; <a href="https://baeseokjae.github.io/posts/agent-tool-timeout-orphan-process-2026/">agent-tool-timeout-orphan-process-2026</a> measures what survives when that child is killed; <a href="https://baeseokjae.github.io/posts/agent-tool-argv-env-size-limit-2026/">agent-tool-argv-env-size-limit-2026</a> covers the execve-level size limit that fails before the command runs. <a href="https://baeseokjae.github.io/posts/agent-log-rotation-open-fd-2026/">agent-log-rotation-open-fd-2026</a> asks the same &ldquo;where did the write actually go&rdquo; question for a rotated descriptor, and <a href="https://baeseokjae.github.io/posts/agent-tool-result-truncation-loss-2026/">agent-tool-result-truncation-loss-2026</a> covers the other half of a transcript that does not tell you what happened. <a href="https://baeseokjae.github.io/posts/local-agent-stall-watchdog-2026/">local-agent-stall-watchdog-2026</a> separates a process that is idle from one that is stuck; the stale-cwd case is the inverse, a process that looks healthy while its directory no longer exists. For the call shape that avoids the per-call ambiguity, <a href="https://baeseokjae.github.io/posts/openai-hosted-shell-apply-patch-guide-2026/">openai-hosted-shell-apply-patch-guide-2026</a> pins <code>cwd=PROJECT_ROOT</code> in its wrapper, and <a href="https://baeseokjae.github.io/posts/claude-code-worktrees-guide-2026/">claude-code-worktrees-guide-2026</a> uses per-session worktrees to isolate directories between agents rather than between calls of one agent.</p>
+]]></content:encoded></item><item><title>Two Rankers, One List: Why Your Hybrid Memory Search Ranks the Exact Match Last (2026)</title><link>https://baeseokjae.github.io/posts/agent-memory-hybrid-score-fusion-2026/</link><pubDate>Sat, 19 Dec 2026 12:25:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-memory-hybrid-score-fusion-2026/</guid><description>A 240-fact SQLite FTS5 fixture with 40 fixed queries: a 0.5*bm25 + 0.5*cos sum left the gold fact outside the top 5 on 40 of 40 queries, while the sign-corrected sum reached hit@5 23 of 40 and RRF at k=60 reached 24 of 40, with the raw ordering inverted on 40 of 40 and the bm25 magnitude moving from -33.08 to -73.09 as the corpus grew from 241 to 100,001 rows.</description><content:encoded><![CDATA[<p>You added a keyword arm to an agent&rsquo;s memory for a reason: the embedding arm keeps missing strings the agent actually remembers — a model version, an environment variable, a ticket id, an error code. The wiring is the shape most hybrid examples use. One query against an FTS5 table returns <code>bm25(mem_fts)</code> and one pass over a vector index returns cosine similarity, and a weighted sum merges them:</p>
 <div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span>score <span style="color:#f92672">=</span> <span style="color:#ae81ff">0.5</span> <span style="color:#f92672">*</span> bm25_score <span style="color:#f92672">+</span> <span style="color:#ae81ff">0.5</span> <span style="color:#f92672">*</span> cosine   <span style="color:#75715e"># the shape, not the fix</span>
 </span></span></code></pre></div><p>That line does not blend two rankers. It subtracts one from the other, because the two scores run in opposite directions. FTS5&rsquo;s <code>bm25()</code> returns a negative number, and the better the match the more negative it is. Cosine similarity is larger-is-better. Adding half of each means the document that contained <code>retry_backoff_ms</code> is penalised by the very term that was added to find it. There is no exception, no warning, no log line; the retriever gets quietly worse after a change that was supposed to make it better, and the merge weight is the only knob anyone thinks to turn.</p>
 <p>This article measures that arithmetic on one deterministic fixture and prints the rank of the known-good fact for every query, every arm. The short version: the raw sum never put the gold fact in the top five on any of 40 queries; the same sum with the lexical sign flipped reached hit@5 on 23 of 40, and reciprocal rank fusion at k=60 reached 24 of 40. Changing the weight split does not help. The missing-row idiom everyone writes is the same bug seen from the other side.</p>
