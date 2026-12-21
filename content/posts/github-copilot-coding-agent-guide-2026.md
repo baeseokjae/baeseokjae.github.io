@@ -1,12 +1,8 @@
 ---
-cover:
-  alt: 'GitHub Copilot Coding Agent Guide 2026: Autonomous Background Task Agent'
-  image: /images/github-copilot-coding-agent-guide-2026.png
-  relative: false
+title: 'GitHub Copilot Coding Agent Guide 2026: GA Date, Plan Limits and the Issue-to-PR Workflow, Verified'
+description: 'GitHub''s Copilot coding agent has been generally available since September 25, 2025, and current docs call it Copilot in the cloud. Dated per-plan AI-credit allowances, the legacy premium-request rates, and the issue-to-PR workflow, retrieved 2026-12-21.'
 date: 2026-04-27 14:13:59+00:00
-description: 'Complete guide to GitHub Copilot''s autonomous coding agent: how it
-  works, pricing, use cases, and when to use it vs interactive agents like Claude
-  Code.'
+lastmod: '2026-12-21T12:30:00+00:00'
 draft: false
 schema: schema-github-copilot-coding-agent-guide-2026
 tags:
@@ -15,138 +11,119 @@ tags:
 - background-agent
 - github-actions
 - developer-tools
-title: 'GitHub Copilot Coding Agent Guide 2026: Autonomous Background Task Agent'
+cover:
+  image: /images/github-copilot-coding-agent-guide-2026.png
+  alt: 'GitHub Copilot Coding Agent Guide 2026: Autonomous Background Task Agent'
+  relative: false
+images:
+- /images/github-copilot-coding-agent-guide-2026.png
 ---
 
-GitHub Copilot's coding agent lets you assign a GitHub Issue, walk away, and come back to a ready-to-review pull request — no terminal open, no prompts to answer mid-task. It operates as a cloud-based background worker that creates branches, writes code, runs tests, and opens PRs autonomously, making it the first mainstream tool to industrialize asynchronous AI coding at enterprise scale.
+You assign a GitHub Issue to Copilot, the agent opens a draft pull request in its own development environment, and when it is done it requests a review from you; if the change is wrong you leave a comment and it iterates. That loop is the whole product, and its availability history fits in one sentence: public preview on May 19, 2025 for Copilot Pro+ and Copilot Enterprise, general availability on September 25, 2025 for all paid Copilot subscribers. Everything else on this page is the dated detail behind that sentence, checked against GitHub's own pages on 2026-12-21.
 
-## What Is the GitHub Copilot Coding Agent?
+## The short answer
 
-The GitHub Copilot coding agent is a cloud-based autonomous AI that accepts a GitHub Issue as input, works independently in a GitHub Actions-powered sandbox environment, and delivers a pull request for human review — without requiring developer interaction during execution. Unlike GitHub Copilot's familiar chat or autocomplete features, the coding agent operates asynchronously: you assign work, it implements, you review the result. Introduced in 2025 and hitting general availability in 2026, the agent is used by approximately 90% of Fortune 100 companies, sitting inside a broader Copilot platform that has grown to 20 million total users and 4.7 million paid subscribers as of January 2026 — a 75% year-over-year increase. The coding agent runs in an isolated GitHub Actions environment, applies built-in security checks (CodeQL analysis, secret scanning, dependency review), and produces PRs that pass through the same review workflow as any human-authored code. This is fundamentally different from "agent mode" inside VS Code, which is an interactive multi-file editor — the coding agent is a separate, background system accessed via the GitHub Issue interface.
+| Question | Answer as of 2026-12-21 |
+|---|---|
+| When did the coding agent become generally available? | September 25, 2025, for all paid Copilot subscribers |
+| What is it called now? | "Copilot cloud agent" in the billing reference; "Copilot in the cloud" for the experience on GitHub.com and GitHub Mobile |
+| Which plans can use it? | All plans, including Copilot Free, subject to organization and enterprise policies |
+| What is a plan's monthly allowance? | GitHub AI Credits: Pro 1,500 total, Pro+ 7,000, Max 20,000, Business 1,900 per user, Enterprise 3,900 per user |
+| What happens past the allowance? | Business and Enterprise shared pools: "usage beyond the pool is charged at $0.01 USD per AI credit" (plans page) |
+| Where is the official documentation? | https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-on-github |
 
-### Coding Agent vs Agent Mode: The Key Distinction
+The rest of this article is the evidence for those cells, plus what the pages do not say. Where GitHub is silent — how many premium requests or AI credits a typical task burns, or the date AI-credit billing took effect for organizations and enterprises — this page says so instead of estimating.
 
-GitHub Copilot ships two distinct agent systems that are frequently confused. Agent mode (inside VS Code or other IDEs) is an interactive, multi-file code editor: you describe what you want, it makes changes in real time, you watch and course-correct. The coding agent is a cloud-based, background task system: you assign a GitHub Issue, it works in a GitHub Actions runner for minutes or hours, and it opens a PR when done. Agent mode is synchronous — your IDE is open, you're present. The coding agent is asynchronous — you can be sleeping. Pricing also differs: agent mode is available on all Copilot plans including Free, while the coding agent requires Copilot Pro+, Business, or Enterprise subscriptions.
+## What the agent actually does
 
-## How the GitHub Copilot Coding Agent Works: Step-by-Step Workflow
+The generally-available changelog entry describes the product in one paragraph: the agent is "our asynchronous, autonomous developer agent", it opens a draft pull request and works in the background in its own development environment, it does this "through the power of GitHub Actions", and when it finishes it requests a review from you. You ask for changes by leaving comments on the pull request. Tasks GitHub lists for it are implementing features, fixing bugs, addressing technical debt, improving test coverage and updating documentation.
 
-The GitHub Copilot coding agent follows a structured, six-step autonomous workflow that transforms a plain GitHub Issue into a reviewed pull request. The entire process runs inside GitHub's infrastructure — no local environment required. First, a developer (or automated system) assigns the issue to the `@copilot` agent via the GitHub Issue assignee field. Second, Copilot provisions a sandboxed GitHub Actions runner with your repository's dev environment, configured by the optional `copilot-setup-steps.yml` file. Third, it analyzes the repository codebase, reads the issue description, and builds an implementation plan. Fourth, it writes code across multiple files, runs linters, executes tests, and auto-fixes failures. Fifth, it opens a draft or ready-for-review pull request with the full change set and a summary explaining the decisions made. Sixth, developers review the PR and, if changes are needed, leave comments — the agent reads those and iterates. The feedback loop for a Copilot coding agent task is measured in hours; for interactive tools like Claude Code, it's measured in seconds. Both are useful — they serve different jobs.
+There are several entry points, and the changelog names three: assigning an issue to Copilot, the agents panel available on every page on GitHub, and the "Delegate to coding agent" button in Visual Studio Code. For Copilot Business and Copilot Enterprise, an administrator has to enable the agent from the "Policies" page before anyone can use it — a gate that appeared in the preview announcement as well and has not gone away.
 
-### Configuring the Coding Agent Environment
+The agent does not need a local checkout. In the current documentation's description of agentic work, Copilot "can research a repository, plan changes, and implement them in the background", editing files and running tests and linters "in a cloud development environment, rather than your local IDE". The same paragraph notes that computer use is available in that environment, for example to check how a change looks and behaves.
 
-The `copilot-setup-steps.yml` file is the primary configuration lever for the coding agent's Actions environment. Place this file in your `.github/` directory to customize which tools, runtimes, and dependencies the agent installs before starting work. Without it, the agent uses a default Node.js and Python environment. For monorepos, Java projects, or setups with complex build chains, this file is essential — without it, the agent will attempt to infer setup steps and may fail silently on build or test phases. You can also specify which base models the agent should use for different task types, and whether the agent should create draft PRs (good for work-in-progress visibility) or ready-for-review PRs (better for high-confidence issues).
+## Availability timeline, with dates
 
-## GitHub Copilot Coding Agent vs Claude Code: Background vs Interactive
+Three dates matter, and one of them is about billing rather than availability:
 
-The GitHub Copilot coding agent and Claude Code represent two fundamentally different philosophies about how AI fits into the developer workflow — and both are valuable in the right context. The Copilot coding agent is a background worker: assign a well-defined issue, return in an hour to review a PR. Claude Code is an interactive partner: open a terminal, describe a problem, watch it execute, redirect in real time. The feedback loop difference is stark — Copilot agent feedback is measured in hours (assign → PR → review), Claude Code feedback is measured in seconds (describe → execute → adjust). Copilot's coding agent is inherently parallel: assign ten issues simultaneously, review ten PRs. Claude Code handles one task at a time but can handle arbitrarily ambiguous requirements because you're co-piloting the reasoning. Copilot's coding agent cannot ask clarifying questions mid-execution — if the issue description is ambiguous, it guesses. Claude Code surfaces ambiguity immediately and asks.
+- 2025-05-19 — public preview, for Copilot Pro+ and Copilot Enterprise. Enterprise administrators had to enable the new coding-agent policy first. Using the agent consumed GitHub Actions minutes and Copilot premium requests "starting from entitlements included with your plan".
+- June 4, 2025 — preview billing changed: "Starting June 4th, Copilot coding agent will use one premium request per model request the agent makes. This is a preview feature, and may be changed in the future." The sentence gives no year; 2025 is implied by the May 19, 2025 post it sits in, so treat the day as documented and the year as inferred from the post date.
+- 2025-09-25 — general availability for all paid Copilot subscribers, per the changelog entry that carries that date in its own header and its article metadata.
 
-| Dimension | Copilot Coding Agent | Claude Code |
-|-----------|---------------------|-------------|
-| Interaction model | Asynchronous background | Synchronous interactive |
-| Feedback loop | Hours | Seconds |
-| Parallelism | Native — assign many at once | Sequential |
-| Ambiguity handling | Guesses (no mid-task questions) | Asks immediately |
-| Access model | GitHub Issue assignment | Terminal CLI |
-| Best for | Well-defined, bounded tasks | Complex, exploratory, ambiguous work |
-| Requires | Pro+, Business, or Enterprise | Claude.ai Pro or API key |
+Nothing in the pages reviewed dates free-plan availability. The plans page states that "Copilot in the cloud is available on all plans, including Copilot Free, subject to applicable organization and enterprise policies", which is a statement about the present, not a date. Readers who need the month the Free plan gained access will not find it here, and this article does not guess one.
 
-### When Each Agent Model Wins
+## The name changed; the product did not
 
-Use the Copilot coding agent when the task is well-specified, bounded, and you're comfortable not watching it execute — bug fixes with a clear reproduction case, adding unit tests to existing functions, implementing a spec that's been fully fleshed out in the issue, or routine dependency upgrades. Use Claude Code (or Cursor, or other interactive agents) when you need real-time course correction — debugging a subtle performance regression, exploring architectural approaches, building a feature where the requirements will evolve as you build, or when the codebase context is too ambiguous for a background agent to get right.
+Two older names are still in circulation, and the current pages use neither consistently. The billing reference is titled "Requests in GitHub Copilot (legacy)" and its consumption table has a row for "Copilot cloud agent". The concept page that used to describe the coding agent at `/en/copilot/concepts/agents/cloud-agent/about-cloud-agent` now redirects to "GitHub Copilot on GitHub.com and GitHub Mobile", which introduces "the new Copilot in the cloud experience" and then says the article "explains both the newer Copilot in the cloud experience and the older Copilot cloud agent plus Copilot Chat experience".
 
-## Pricing and Plans: What You Pay for Copilot Coding Agent Access
+So there are three labels for one capability: coding agent (the searched term, and the name in the 2025 changelog), cloud agent (the billing and session vocabulary), and Copilot in the cloud (the surface). GitHub documents no deprecation of "coding agent" and dates no rename, so treat the terms as interchangeable rather than sequential. Old deep links into the coding-agent path may land on the consolidated page instead of the section they promised.
 
-GitHub Copilot offers five pricing tiers in 2026, and the coding agent is only available on three of them. The Free tier provides 2,000 code completions and 50 chat or agent (interactive mode) requests per month — no coding agent, no credit card required. Pro ($10/month) adds 300 premium requests per month and access to GPT-4o, Claude Sonnet, and Gemini — still no coding agent. Pro+ (~$39/month) unlocks 1,500 premium requests and coding agent access; this is the entry point for individual developers who want autonomous background tasks. Business ($19/user/month) adds enterprise-grade admin controls, policy management, and audit logs, with coding agent included. Enterprise ($39/user/month) adds custom knowledge bases, PR summaries trained on internal repos, fine-grained admin controls, and IP indemnity protection.
+## Plan allowances, dated
 
-Premium requests cost $0.04 each after your monthly allocation. Since coding agent tasks are agentic and multi-step, a single complex task can consume 20–50 premium requests — budget carefully. For teams running more than 30 coding agent tasks per user per month, the Enterprise plan's 1,000 included premium requests per user becomes cost-efficient quickly.
+The plans page carries two tables that answer different questions, and they are easy to conflate. The overview table gives a plan's monthly price and either a base credit figure (individuals) or a per-user total (organizations). The individual-plans table splits the individual allowance into a base amount and a flex allotment. Both were read on 2026-12-21; neither table carries a publication date, so the date below is our retrieval date, not GitHub's effective date.
 
-| Plan | Price | Coding Agent | Premium Requests |
-|------|-------|--------------|-----------------|
-| Free | $0/mo | No | 50/mo (agent mode only) |
-| Pro | $10/mo | No | 300/mo |
-| Pro+ | ~$39/mo | Yes | 1,500/mo |
-| Business | $19/seat/mo | Yes | 1,000/seat/mo |
-| Enterprise | $39/seat/mo | Yes | 1,000/seat/mo |
+| Plan | Price per month (USD) | Base credits | Flex allotment | Total monthly AI credits |
+|---|---|---|---|---|
+| Copilot Pro | 10 | 1,000 | 500 | 1,500 |
+| Copilot Pro+ | 39 | 3,900 | 3,100 | 7,000 |
+| Copilot Max | 100 | 10,000 | 10,000 | 20,000 |
 
-## Key Features: MCP Integration, Security Checks, and Multi-File Edits
+For organizations, the same page quotes a monthly fee per granted seat and a per-user total: Copilot Business at $19 per granted seat per month with "Total per user per month: 1,900", and Copilot Enterprise at $39 per granted seat per month with "Total per user per month: 3,900". Copilot access — the option for eligible enterprises that does not use Business or Enterprise seats — costs $0 for users who hold a GitHub Enterprise Cloud license or $10 per user per month as Copilot Standalone, and has "no included allowance" because usage is metered from the first call. The page also states plainly that "Copilot is not currently available for GitHub Enterprise Server."
 
-The GitHub Copilot coding agent's most powerful capabilities extend well beyond basic code generation, making it a fully integrated part of the enterprise software delivery workflow. MCP (Model Context Protocol) integration is the most significant 2026 addition: the agent can query databases, read Confluence or Notion documentation, check CI/CD pipeline status, pull Figma design specs, and query internal knowledge bases — all during a single task execution. This means the agent can implement features that reference internal documentation without the developer having to copy-paste context into an issue. Built-in security is automatic: every PR the coding agent opens triggers CodeQL analysis for vulnerability scanning, GitHub secret scanning to prevent credential leaks, dependency review via Dependabot, and supply chain security checks via GitHub's SBOM tooling. This security integration is a significant advantage over terminal-based interactive tools, which require developers to manually configure and run these checks. Note: the coding agent does NOT respect Copilot content exclusions — if you've excluded a file via `.copilotignore`, the coding agent can still read and modify it, which is a meaningful enterprise compliance consideration.
+Three structural facts sit behind those rows. Business and Enterprise "include a shared pool of AI credits", and the same paragraph prices the overflow: "These licenses contribute credits to a shared pool, and usage beyond the pool is charged at $0.01 USD per AI credit." That rate is scoped to the organizational shared pool exactly as the page scopes it — it is not stated there as a per-credit price for individual Pro, Pro+ or Max plans, and this article does not extend it to them. Copilot access cannot coexist with Business or Enterprise seats in one enterprise, and organizations inside an enterprise cannot pick a different billing model.
 
-### MCP Server Integration for Coding Agent
+## What a task costs, in the unit GitHub documents
 
-To connect the coding agent to external MCP servers (Confluence, Notion, Figma, internal databases), you configure MCP servers in the `.github/copilot-mcp.json` file. The agent loads these at task start and can invoke them throughout execution. This is distinct from how agent mode uses MCP servers in VS Code (configured via `settings.json`). The coding agent's MCP configuration is repository-scoped, which means team-wide MCP access without per-developer setup — a significant operational advantage for large engineering teams standardizing on shared tools.
+The legacy billing reference is the only page reviewed that prices a session rather than a credit. There, "Copilot cloud agent uses one premium request per session, multiplied by the model's rate", a session begins when you prompt Copilot to undertake a task, and "each real-time steering comment made during an active session uses one premium request per session, multiplied by the model's rate". The same table prices Copilot code review at 13 premium requests per pull-request review or per in-IDE review, and a dated note above it reads: "Starting June 1, 2026, Copilot code review will have a model multiplier of 13." Premium requests on the legacy model were 300 per month on Pro and 1,500 per month on Pro+, with additional requests at $0.04 each; billing for them began on 2025-06-18 for paid plans on GitHub.com and 2025-08-01 on GHE.com, and Spark and cloud-agent requests moved to dedicated SKUs on 2025-11-01.
 
-## Use Case Matrix: When to Use the Copilot Coding Agent
+Read that page's own title before using its numbers in a budget: it says "(legacy)", and the plans page it no longer matches prices every paid plan in GitHub AI Credits. The page bounds itself in its opening callout — "This article only applies to Copilot Pro and Copilot Pro+ subscribers on an existing annual plan who remained on legacy premium request-based billing after June 1, 2026" — so June 1, 2026 is the cut-over date the legacy unit is scoped against for those annual subscribers. What the pages reviewed still do not give is an effective date for AI-credit billing on Business or Enterprise, a conversion rate between premium requests and AI credits, or a per-task consumption figure. A reader planning spend should take the credit totals from the plans page, add the $0.01 per-credit overflow rate where they run a shared pool, and treat any per-task request figure as an estimate they have to measure on their own account.
 
-The GitHub Copilot coding agent performs best on tasks that are well-defined, bounded, and don't require mid-task course correction. The ideal use case is a bug fix with a clear reproduction case and expected behavior: the issue describes the exact steps to reproduce, the expected result, and relevant file areas. The agent can read the test, trace the code path, and fix the root cause without needing to ask questions. Other high-success tasks include: adding unit tests to functions that lack coverage (especially when given a testing framework and examples), implementing a spec that is fully documented in the issue (screen specs, API contracts, database schemas), routine dependency version bumps with associated test fixes, and refactoring tasks with clear before/after criteria (e.g., "migrate from Class components to functional components in `/src/components/settings/`").
+That last point is worth being blunt about. The previous version of this article quoted "20-50 premium requests" for a complex task. No page reviewed states a per-task request count, and model rates multiply the base request, so a single number cannot be right across models. GitHub's documentation links readers to usage-monitoring pages — "Monitor AI credits usage" among them — rather than publishing a per-task figure, and that is the honest way to budget.
 
-**High-confidence use cases:**
-- Bug fixes with reproduction steps and expected output
-- Adding unit/integration tests to existing functions
-- Implementing features with complete, unambiguous specs
-- Dependency upgrades with test-fix follow-up
-- Rename/refactor operations with clear scope
+## Three environments, one session model
 
-**Low-confidence use cases (use interactive agent instead):**
-- Ambiguous requirements ("improve performance")
-- Cross-system architecture design
-- Tasks requiring domain knowledge not in the codebase
-- Debugging intermittent or environment-specific failures
-- Greenfield features with unclear data models
+The current documentation reduces the moving parts to three: a client (web, the GitHub Copilot app, an IDE, GitHub Mobile, or the CLI), a session (the conversation and the activity), and an environment (where the work executes). It lists exactly three environment choices: Cloud, which is a cloud sandbox; GitHub Actions-based; and Remote, a connection to a custom environment.
 
-## Parallel Processing: The Copilot Agent's Structural Advantage
+The comparison table on that page is the most useful thing on it for anyone choosing, because it separates the two mainstream options on five axes:
 
-One of the most significant and underappreciated capabilities of the GitHub Copilot coding agent is true parallel execution across multiple issues simultaneously. Because the agent runs in cloud-hosted GitHub Actions runners, there is no local resource constraint — you can assign ten issues to `@copilot` at the same moment, and it will work on all ten concurrently. Each task gets its own isolated environment, its own branch, its own PR. This is structurally impossible for interactive tools like Claude Code or Cursor, which require a human in the loop and handle one task at a time. In practice, this means a senior engineer can unblock a sprint by assigning a batch of well-defined issues at 9 AM and reviewing ten PRs at 1 PM — spending four hours in review rather than implementation. At GitHub's published statistics of ~30% suggestion acceptance rate and $0.04 per premium request, the economics of parallel coding agent deployment are compelling for high-volume, well-specified work. For teams with a strong issue hygiene practice (detailed, bounded issues), this represents a genuine step-change in throughput.
+| Dimension | GitHub Actions-based | Cloud sandbox |
+|---|---|---|
+| Session continuity | Sessions are only available on the GitHub website | Sessions can be shared and resumed across clients |
+| Repository scoping | Requires a repository; changes are made only in that single repository context | Sessions can span repositories in one organization |
+| Chat data retention | 28 days | Life of the account |
+| Custom environments | Supports Actions-specific custom compute, network and setup configuration, and self-hosted runners | Honors repository and organization firewall allowlists, but no custom compute, Actions-specific setup steps or self-hosted runners |
+| Customizations and tool sharing | Supports custom instructions, MCP servers, and content exclusions | Supports custom instructions, dotfiles personalization, repository and personal MCP servers, connectors, and content exclusions with one configuration across all cloud sandboxes |
 
-## Enterprise Integration: GitHub Platform, CI/CD, and Compliance
+GitHub adds an unsourced performance note: "Initial performance testing on GitHub indicates that sessions in cloud sandboxes completed execution faster on average than GitHub Actions-based sessions." No sample size, task set or figure is given, so read it as a directional claim from the vendor rather than a benchmark. The page also states that cloud and Actions compute draw on "the same monthly GitHub account allowance, separate from AI credits" — a second meter running beside the credit meter, and one that is easy to miss when you budget only for credits.
 
-The GitHub Copilot coding agent's enterprise value proposition is rooted in deep GitHub platform integration that no external tool can match. Because the coding agent operates natively inside GitHub Actions, it has direct access to the full CI/CD pipeline: it can run your existing test suites, wait for long-running integration tests, read build logs, and iterate on failures before creating a PR. This closed-loop testing capability means PRs from the coding agent arrive green — a meaningful difference from manually creating PRs and waiting for CI. For Enterprise plan subscribers ($39/user/month), the coding agent can be trained on internal knowledge bases — your internal API documentation, architecture decision records, and coding standards documents — making recommendations that reflect how your organization specifically writes software rather than general open-source patterns. Admin controls allow organizations to restrict which repos can use the coding agent, which models it can use, and which MCP servers it can access, enabling compliance teams to scope the agent's blast radius precisely.
+## Access rules and the limits that are actually documented
 
-### GitHub Copilot Enterprise: Custom Knowledge Bases
+Access is ordinary GitHub permissioning with two wrinkles. Available features depend on plan and on organization policies, and repository owners or administrators "can disable Copilot for particular repositories, even when your plan and policies otherwise allow you to use it". Without write access to a repository, a Copilot session is read-only. Viewing organization data or sessions requires meeting the organization's single sign-on requirements, and session logs "do not replace your own review and testing".
 
-Enterprise organizations can index internal repositories, Confluence wikis, and SharePoint documents into Copilot's knowledge base. The coding agent uses these as context during task execution, which enables it to follow internal patterns, reference internal APIs, and apply organization-specific standards without being prompted to do so in every issue. Setup requires Enterprise admin access and runs via the GitHub Enterprise Cloud settings panel. Knowledge base indexing runs incrementally and updates as source documents change.
+The older version of this page asserted that the agent ignores content exclusions, that it is confined to GitHub-hosted repositories, and that it cannot ask clarifying questions. The current environment comparison lists content exclusions as supported in both Actions-based sessions and cloud sandboxes, so the exclusion claim is contradicted by the page reviewed here and has been removed rather than softened. The hosting claim stands only in the weak form GitHub states: Copilot is not available on GitHub Enterprise Server, and the agent works against GitHub repositories. The "cannot ask" point is not addressed in any page reviewed, so it is not repeated as fact.
 
-## Limitations and Known Challenges
+What is not documented anywhere in these five pages: a concurrency limit on simultaneous sessions, a per-repository cap on agent-initiated pull requests, and a rollout schedule for any plan or region. Each of those is a question this article cannot answer, and pretending otherwise is how a guide stops being useful.
 
-The GitHub Copilot coding agent is powerful but has real limitations that affect practical deployment decisions. The most important: it cannot ask clarifying questions during execution. If the issue description is ambiguous, the agent will make a best-guess interpretation and implement it — you may get a PR that technically addresses the issue as written but misses developer intent. The second critical limitation: it only works on GitHub-hosted repositories (including GitHub Enterprise Cloud). Repositories on GitLab, Bitbucket, or self-hosted Git servers cannot use the coding agent. The third limitation, particularly relevant for enterprise compliance: content exclusions configured in `.copilotignore` do not apply to the coding agent — it can read and modify files that have been excluded from Copilot's completions and chat features. This is a known issue in GitHub's backlog as of April 2026. Task complexity has a ceiling: tasks requiring deep architectural judgment, cross-service coordination, or novel algorithm design will produce low-quality PRs that require significant revision, often costing more review time than just implementing manually.
+## Re-checking this in five minutes
 
-## Best Practices: Writing Effective Issues for the Coding Agent
+The audit is mechanical, which is the point of dating every number. Open the five URLs in the verification block below and search each for these strings; if a string is gone or the number beside it changed, the corresponding section of this article is stale.
 
-The quality of the coding agent's output is directly proportional to the quality of the issue description. An issue that works well for a human developer reading it with domain knowledge does not automatically work well for an autonomous agent with no prior context. The key differences: include reproduction steps for bugs (exact command, expected vs actual output), reference specific file paths rather than module names, include examples of similar existing implementations in the codebase ("implement this similarly to how `/src/auth/oauth.ts` handles token refresh"), and define acceptance criteria as explicit test cases when possible. For features, link to design documents, API specs, or database schemas rather than describing them inline — the agent can read linked documents in the same repo. Keep task scope small: a well-bounded 2-4 hour task performs better than a multi-day epic. Split large issues into component parts and assign them sequentially or in parallel.
+- GA entry: "generally available for all paid Copilot subscribers", and the header date "September 25, 2025".
+- Plans page: "Total monthly AI credits", "Total per user per month: 1,900", "Total per user per month: 3,900", "available on all plans, including Copilot Free", and "charged at $0.01 USD per AI credit".
+- Legacy billing page: "one premium request per session", "13 premium requests are consumed", "model multiplier of 13", "after June 1, 2026", "300 per month", "1500 per month", "$0.04/request".
+- Copilot-on-GitHub page: "Sessions can be shared and resumed across clients", "Data is retained for 28 days", "Data is retained for the life of the account".
+- Redirect check: request the old `/en/copilot/concepts/agents/cloud-agent/about-cloud-agent` path and confirm it still lands on the consolidated page.
 
-**Issue template for coding agent tasks:**
-```
-Problem: [Specific behavior that is wrong, with reproduction steps]
+Record the retrieval timestamp next to each hit. A docs page can change the same day you cite it, and "current" without a timestamp is not a claim anyone can audit.
 
-Expected Behavior: [What should happen instead]
+## What this page verified, and when
 
-Acceptance Criteria:
-- Unit test covering the fix
-- No regressions in related tests
-- Follows pattern established in [reference file]
+All five sources below were retrieved on 2026-12-21 (UTC) in a single pass; quotations were copied from the fetched page text, not from memory or from other articles.
 
-Relevant Files:
-- src/path/to/relevant-file.ts
-- src/path/to/related-module.ts
-```
+- https://github.blog/changelog/2025-09-25-copilot-coding-agent-is-now-generally-available — the GA date, the "all paid Copilot subscribers" scope, the draft-PR-and-review loop, the three entry points, the Business/Enterprise policy gate.
+- https://github.blog/changelog/2025-05-19-github-copilot-coding-agent-in-public-preview/ — preview availability for Pro+ and Enterprise, Actions-minutes and premium-request consumption, the June 4th billing note.
+- https://docs.github.com/en/copilot/get-started/plans — plan prices, base and flex credits, per-seat totals, the $0.01 per-credit shared-pool overflow rate, Copilot access pricing, "available on all plans, including Copilot Free", the GitHub Enterprise Server exclusion.
+- https://docs.github.com/en/copilot/reference/copilot-billing/request-based-billing-legacy/copilot-requests — legacy request consumption per feature, the June 1, 2026 legacy-billing boundary and code-review multiplier note, legacy Pro and Pro+ allowances, the $0.04 rate, the 2025-06-18 and 2025-11-01 dates.
+- https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-on-github — client/session/environment vocabulary, the three environment options, the Actions-versus-cloud-sandbox comparison, access rules, the rename from the coding-agent concept page.
 
-## Combined Workflow: Using Copilot Agent with Interactive Agents
-
-The most productive engineering teams in 2026 don't choose between the Copilot coding agent and interactive agents — they use both in complementary roles. The practical pattern: use Claude Code or Cursor for architectural exploration, initial implementation of complex features, and tasks with ambiguous requirements; once the approach is settled and the codebase has the core structure, break follow-on work into well-defined issues and assign them to the Copilot coding agent. Interactive agents are better at establishing patterns; background agents are better at applying established patterns at volume. Another effective pattern: use the Copilot coding agent for the "long tail" of sprint work — test coverage gaps, documentation updates, minor bug fixes — while senior engineers focus interactive agent time on the high-judgment work. This creates a tiered productivity model where human attention is allocated to where it creates the most value.
-
-## FAQ
-
-**Q: Can I use the GitHub Copilot coding agent for free?**
-No — the coding agent requires Copilot Pro+ (~$39/month), Business ($19/seat/month), or Enterprise ($39/seat/month). The Free and Pro plans include interactive agent mode in VS Code but not the background coding agent that operates via GitHub Issues.
-
-**Q: How does the Copilot coding agent handle test failures during its task?**
-The coding agent auto-iterates on test failures: it reads CI output, diagnoses the failing test, modifies the implementation, and re-runs the test suite. It will iterate multiple times before concluding. If it cannot resolve failures after several attempts, it opens the PR with the current state and annotates it with the remaining failures and its attempted solutions.
-
-**Q: Does the Copilot coding agent work with non-GitHub repositories?**
-No — as of April 2026, the coding agent only works with repositories hosted on GitHub (including GitHub Enterprise Cloud). GitLab, Bitbucket, and self-hosted Git repositories are not supported.
-
-**Q: How many premium requests does a typical coding agent task consume?**
-Varies by complexity: simple bug fixes or test additions typically consume 5–15 premium requests; medium-complexity features consume 20–50; complex implementations can consume 100+. Monitor usage via the GitHub Copilot dashboard under your organization settings.
-
-**Q: Can the coding agent access my internal documentation or APIs?**
-Yes — through MCP (Model Context Protocol) integration configured in `.github/copilot-mcp.json`, the coding agent can query Confluence, Notion, internal databases, and other MCP-compatible systems during task execution. Enterprise plan subscribers can also build custom knowledge bases from internal repos and wikis.
+Two of those addresses are the pages GitHub currently serves, not the paths originally cited: the premium-request page now resolves to the request-based-billing-legacy path, and the coding-agent concept page resolves to the consolidated Copilot-on-GitHub page. Both redirects were observed on 2026-12-21. The two changelog links are the addresses GitHub's own posts were published under, but they now 301 to `blog.github.com` — they resolve, they just move the host in your address bar.
