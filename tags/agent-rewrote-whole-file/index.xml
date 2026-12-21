@@ -1,0 +1,210 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Agent Rewrote Whole File on RockB</title><link>https://baeseokjae.github.io/tags/agent-rewrote-whole-file/</link><description>Recent content in Agent Rewrote Whole File on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Sun, 20 Dec 2026 07:16:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/agent-rewrote-whole-file/index.xml" rel="self" type="application/rss+xml"/><item><title>The One-Line Edit That Rewrote 300 Lines: Newline Translation in an Agent's File Writes</title><link>https://baeseokjae.github.io/posts/agent-write-newline-normalization-2026/</link><pubDate>Sun, 20 Dec 2026 00:00:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-write-newline-normalization-2026/</guid><description>An agent changes one line and the review says 300 insertions and 300 deletions. On a 300-line CRLF fixture, six write paths ran against the same commit: the default CPython text-mode read/write left 0 of 300 CRLF intact and shrank the file by exactly 298 bytes, while binary replace, temp-file-plus-rename, GNU sed -i and a newline=&amp;#39;&amp;#39; read/write preserved every terminator. Five repair layers plus a no-layer control, including core.autocrlf and .gitattributes, changed neither the write-time diff nor the stored blob; two of them only re-expanded CRLF on the next checkout.</description><content:encoded><![CDATA[<p>An agent is asked to change one line in one file. It opens the file, replaces the line, writes the file back, and reports success. The pull request that follows says <code>300 insertions(+), 300 deletions(-)</code> for a file that has 300 lines in it, and the patch git produces for it is 46 times the size of the 385-byte patch that carries a one-line change. Nothing raised, nothing logged, and once the commit lands, <code>git status</code> is clean.</p>
+<p>The edit is usually blamed first, then the model, then the harness. In the fixture below the cause is the write primitive: CPython&rsquo;s text mode translates line termini on the way in and on the way out. This article measures six write paths against the same commit, then measures five repair layers and a no-layer control that people apply to stop it, and shows which of them fixes anything.</p>
+<p>Every number here comes from one fixture repository built and re-run on a single host on 2026-12-20, with git 2.43.0, CPython 3.12.3 and GNU sed 4.9. The raw records and the scripts that produced them are linked at the end; the scripts are the reproduction path.</p>
+<h2 id="what-the-primitive-does">What the primitive does</h2>
+<p>The <code>open()</code> documentation is explicit about both directions. For <code>newline=None</code>, &ldquo;universal newlines mode is enabled. Lines in the input can end in <code>'\n'</code>, <code>'\r'</code>, or <code>'\r\n'</code>, and these are translated into <code>'\n'</code> before being returned to the caller.&rdquo; On write, &ldquo;any <code>'\n'</code> characters written are translated to the system default line separator, <code>os.linesep</code>&rdquo; (<a href="https://docs.python.org/3/library/functions.html#open">docs.python.org/3/library/functions.html</a>).</p>
+<p>So a text-mode read/write is not a copy with a substring replaced. It is a decode that folds every CRLF into <code>\n</code>, followed by an encode that emits the host&rsquo;s separator. On Linux that separator is <code>\n</code>, so a CRLF file loses one byte per line; on Windows it is <code>\r\n</code>, so an LF file gains one. The content is identical either way, which is why no validator, schema check or unit test notices.</p>
+<p>Git does not compress the result. A terminator is part of the line, so when every terminator changes, every line differs. <code>git diff --ignore-cr-at-eol</code> exists precisely because it compares while ignoring those bytes: &ldquo;Ignore carriage-return at the end of line when doing a comparison&rdquo; (<a href="https://git-scm.com/docs/git-diff">git-scm.com/docs/git-diff</a>). Any review surface that compares with CR tolerance therefore shows a clean one-line diff for a whole-file rewrite.</p>
+<h2 id="the-fixture">The fixture</h2>
+<p>One repository, one file, <code>src/records.txt</code>, 300 lines, each line unique and countable, generated from a fixed pattern: a four-digit line number, a tag, and a value derived from the line number. Line 1 is <code>0001|base|record-value-0007</code>, line 200 is <code>0200|base|record-value-1400</code>. Committed once with CRLF terminators: 8,700 bytes, 300 CRLF, zero bare-LF lines.</p>
+<p>Each arm starts from an independent copy of that commit, is reset with <code>git checkout -f -- .</code>, and then performs exactly one edit: line 200 becomes <code>0200|edit|record-value-EDITED</code>, two bytes longer than the line it replaces. The expected good outcome is therefore 8,702 bytes, 300 CRLF, and a one-line diff. Every arm was measured with the same counting function — byte length, CRLF count, LF count, lines terminated by a bare LF, and any CR that is not followed by LF — plus <code>git diff --numstat</code>, <code>git diff --stat</code>, both again under <code>--ignore-cr-at-eol</code>, and <code>git ls-files --eol</code>.</p>
+<h2 id="table-1-six-write-paths-one-committed-file">Table 1: six write paths, one committed file</h2>
+<p>Baseline before every arm: 8,700 bytes, 300 CRLF, 0 bare-LF lines. Measured 2026-12-20 with git 2.43.0, CPython 3.12.3, GNU sed 4.9 on Ubuntu 24.04.5.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Write path</th>
+					<th>Bytes</th>
+					<th>CRLF</th>
+					<th>Bare-LF lines</th>
+					<th><code>diff --numstat</code></th>
+					<th><code>--ignore-cr-at-eol</code></th>
+					<th><code>ls-files --eol</code></th>
+					<th>385-B pre-edit patch</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>open(p,'r')</code> then <code>open(p,'w')</code>, newline unset</td>
+					<td>8,402</td>
+					<td>0</td>
+					<td>300</td>
+					<td>300 300</td>
+					<td>1 1</td>
+					<td><code>i/crlf w/lf</code></td>
+					<td>does not apply (<code>rc 1</code>)</td>
+			</tr>
+			<tr>
+					<td>read bytes, replace the line&rsquo;s bytes, write bytes</td>
+					<td>8,702</td>
+					<td>300</td>
+					<td>0</td>
+					<td>1 1</td>
+					<td>1 1</td>
+					<td><code>i/crlf w/crlf</code></td>
+					<td>applies (<code>rc 0</code>)</td>
+			</tr>
+			<tr>
+					<td>same bytes, written to a temp path then <code>os.replace</code></td>
+					<td>8,702</td>
+					<td>300</td>
+					<td>0</td>
+					<td>1 1</td>
+					<td>1 1</td>
+					<td><code>i/crlf w/crlf</code></td>
+					<td>applies (<code>rc 0</code>)</td>
+			</tr>
+			<tr>
+					<td><code>sed -i 's/&lt;old&gt;/&lt;new&gt;/'</code> (GNU sed 4.9)</td>
+					<td>8,702</td>
+					<td>300</td>
+					<td>0</td>
+					<td>1 1</td>
+					<td>1 1</td>
+					<td><code>i/crlf w/crlf</code></td>
+					<td>applies (<code>rc 0</code>)</td>
+			</tr>
+			<tr>
+					<td>text-mode append of one line</td>
+					<td>8,716</td>
+					<td>300</td>
+					<td>1</td>
+					<td>1 0</td>
+					<td>1 0</td>
+					<td><code>i/crlf w/mixed</code></td>
+					<td>applies (<code>rc 0</code>)</td>
+			</tr>
+			<tr>
+					<td><code>open(..., newline='')</code> read and write</td>
+					<td>8,702</td>
+					<td>300</td>
+					<td>0</td>
+					<td>1 1</td>
+					<td>1 1</td>
+					<td><code>i/crlf w/crlf</code></td>
+					<td>applies (<code>rc 0</code>)</td>
+			</tr>
+	</tbody>
+</table>
+<p>One row of six rewrote the file. That count matters for how the problem gets described: it is not true that most write paths are destructive, and a post that claimed so would be wrong. The default text-mode read/modify/write is destructive, and it is the shape a coding agent reaches for when it &ldquo;reads the file, changes a line, saves the file&rdquo; without a tool that preserves bytes. GNU sed lands on the safe side for a documented reason: <code>-i</code> edits in place by &ldquo;creating a temporary file and sending output to this file rather than to the standard output&rdquo;, then renaming it at the end of the file (<a href="https://www.gnu.org/software/sed/manual/sed.html">gnu.org/software/sed/manual</a>), and it copies bytes, so there is no decode to translate.</p>
+<p>The last column is the pre-edit patch: a 385-byte unified diff for a one-line change at line 150 of the original file, captured with <code>git diff</code> as bytes and tested with <code>git apply --check</code> after each arm. It applies to every arm that left the termini alone and fails on the one that did not. The same check on the mirrored LF fixture reverses with the direction: there the plain text-mode write is a byte-for-byte no-op apart from the edited line and the patch still applies, while the write forced to CRLF output breaks it.</p>
+<p>The append row is the quiet one. It leaves all 300 CRLF intact, adds 16 bytes for a 15-byte line plus its terminator, and produces a completely readable one-line diff — but it terminates the new line with a bare LF, so <code>git ls-files --eol</code> switches from <code>w/crlf</code> to <code>w/mixed</code>. A file with mixed termini is the case git&rsquo;s own documentation warns cannot be recreated by conversion, and it is what an agent adds by appending a line to a CRLF file in text mode.</p>
+<h2 id="the-byte-identity">The byte identity</h2>
+<p>The text-mode arm ends 298 bytes shorter: <code>8700 - 8402 = 298</code>. That decomposes exactly into <code>-300 + 2</code> — one byte removed for each of the 300 CRLF terminators, plus the two bytes the new line content adds. The mirrored arm confirms it: writing with <code>newline='\r\n'</code> into the LF-dominant fixture turned 8,400 bytes into 8,702, a delta of <code>+302 = +300 + 2</code>.</p>
+<p>That identity is the cheapest available signature of terminator translation, and it is also why the change looks like nothing in review. A file that shrinks by one byte per line, with a <code>--stat</code> that reads <code>600 +++---</code>, is a file whose every terminator flipped. If a diff&rsquo;s deletion count equals the file&rsquo;s line count and the intended change was one line, the write path is the problem, not the edit.</p>
+<h2 id="the-patch-that-stops-applying">The patch that stops applying</h2>
+<p>A patch built against the original file does not survive the rewrite. A 385-byte unified diff for the one-line change applies cleanly (<code>git apply --check</code> returns 0, <code>patch -p1 --dry-run</code> returns 0) to a clean CRLF tree, and fails on the rewritten worktree: git returns 1 with <code>error: patch failed: src/records.txt:147</code> and <code>error: src/records.txt: patch does not apply</code>, and GNU patch returns 1 with <code>Hunk #1 FAILED at 147 (different line endings)</code>.</p>
+<p>The reverse artifact is worse than the failure. A patch generated after the rewrite is 17,847 bytes for a one-line change, because every line is a deletion and an insertion. It does apply to the original CRLF tree — and it fails against the rewritten one. Neither patch can carry a one-line change between the two forms, because there is no shared context to anchor to: at 300 changed lines out of 300, the &ldquo;one-line patch&rdquo; is a whole-file replacement wearing a diff header.</p>
+<p>This is the consequence the failure condition in the brief asked about, and it is why the item is not a configuration note: the rewrite changes what a reviewer can review, what a patch can carry, and what the blob contains.</p>
+<h2 id="table-2-what-the-repair-layers-actually-repair">Table 2: what the repair layers actually repair</h2>
+<p>The layers people reach for are applied before the write, on the already-committed CRLF fixture, and each arm repeats the same destructive text-mode edit and then commits. &ldquo;Fresh checkout&rdquo; is the file materialised from the stored blob (<code>git checkout -f HEAD -- src/records.txt</code> after deleting the worktree file); the workspace rules for this run forbid local clones, so there is no transport and no second repository.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Layer</th>
+					<th><code>diff</code> after write</th>
+					<th>staged numstat</th>
+					<th>stored blob</th>
+					<th>fresh checkout</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>none</td>
+					<td>300 300</td>
+					<td>300 300</td>
+					<td>8,402 B, 0 CRLF</td>
+					<td>8,402 B, 0 CRLF</td>
+			</tr>
+			<tr>
+					<td><code>core.autocrlf=true</code></td>
+					<td>300 300</td>
+					<td>300 300</td>
+					<td>8,402 B, 0 CRLF</td>
+					<td>8,702 B, 300 CRLF</td>
+			</tr>
+			<tr>
+					<td><code>core.autocrlf=input</code></td>
+					<td>300 300</td>
+					<td>300 300</td>
+					<td>8,402 B, 0 CRLF</td>
+					<td>8,402 B, 0 CRLF</td>
+			</tr>
+			<tr>
+					<td><code>*.txt text=auto</code></td>
+					<td>300 300</td>
+					<td>300 300</td>
+					<td>8,402 B, 0 CRLF</td>
+					<td>8,402 B, 0 CRLF</td>
+			</tr>
+			<tr>
+					<td><code>*.txt text eol=crlf</code></td>
+					<td>300 300</td>
+					<td>300 300</td>
+					<td>8,402 B, 0 CRLF</td>
+					<td>8,702 B, 300 CRLF</td>
+			</tr>
+			<tr>
+					<td><code>*.txt -text</code></td>
+					<td>300 300</td>
+					<td>300 300</td>
+					<td>8,402 B, 0 CRLF</td>
+					<td>8,402 B, 0 CRLF</td>
+			</tr>
+	</tbody>
+</table>
+<p>No layer changes the diff at write time, none changes the staged numstat, and none changes the blob: all six configurations — the control and the five layers — store an 8,402-byte LF file. Two layers change what a checkout produces. With <code>core.autocrlf=true</code> or <code>text eol=crlf</code>, the next checkout re-expands the LF blob to 8,702 bytes with 300 CRLF terminators, so a developer working in that configuration never sees the rewrite in their working tree; the CRLF-ness of the file has become a property of their checkout, not of the repository. With no layer, <code>core.autocrlf=input</code>, <code>text=auto</code> or <code>-text</code>, the checkout yields the LF file and the rewrite is simply permanent.</p>
+<p>The <code>text=auto</code> row is the one that surprises people, and the attribute state explains it. Before the edit, <code>git ls-files --eol</code> reported <code>i/crlf w/crlf attr/text=auto</code> (recorded as <code>ls_files_eol_before</code> in that arm) — the file was already in the index with CRLF, so the attribute existed and did nothing to the comparison. After <code>git add</code>, the index became <code>i/lf w/lf attr/text=auto</code>: normalisation happened at staging, as documented — &ldquo;line endings are normalized to LF in the index every time the file is checked in&rdquo; (<a href="https://git-scm.com/docs/gitattributes">git-scm.com/docs/gitattributes</a>) — but by then 300 lines had already changed. The <code>eol</code> attribute behaves the same way: &ldquo;this setting converts the file&rsquo;s line endings in the working directory to CRLF when the file is checked out&rdquo;, and it &ldquo;has effect only if <code>text</code> or <code>text=auto</code> is set&rdquo; (<a href="https://git-scm.com/docs/gitattributes#_eol">git-scm.com/docs/gitattributes#_eol</a>).</p>
+<p>So the honest split is: nothing repairs the write, two layers conceal its effect from one host, and four leave it visible and permanent. A team that adopts <code>core.autocrlf=true</code> after an incident has not fixed the harness; it has made the damage invisible to the developers who run with that setting and unchanged for everyone else, including CI.</p>
+<h2 id="why-the-reviewer-sees-nothing">Why the reviewer sees nothing</h2>
+<p>The masking is in the review command, not in the configuration. Before the commit, <code>git diff --numstat</code> on the rewritten worktree reports <code>300 300</code> while <code>git diff --ignore-cr-at-eol --numstat</code> reports <code>1 1</code>; <code>git status --porcelain</code> shows the single line <code>M src/records.txt</code>, which is all a status check ever shows. After the commit, plain <code>git diff --numstat</code> is empty — correctly, since the worktree now matches the index — and the same split moves into the commit: <code>git diff --numstat HEAD^ HEAD</code> is <code>300 300</code>, <code>git diff --ignore-cr-at-eol --numstat HEAD^ HEAD</code> is <code>1 1</code>. All three repo-level arms in the record produced exactly that triple.</p>
+<p>So a review surface that compares with CR tolerance renders a clean one-line diff while the committed tree holds a whole-file rewrite, and the review is exactly as good as the comparison it runs.</p>
+<p>That is the trap: the command a reviewer trusts is the command that agrees with the intent rather than with the bytes. Reading the two side by side is the only way to see the difference — the numbers differ by a factor of 300 on the same fixture, 300 300 against 1 1.</p>
+<h2 id="the-windows-direction">The Windows direction</h2>
+<p>The same primitive points the other way on a Windows host: <code>newline=None</code> writes <code>os.linesep</code>, which is <code>\r\n</code>, so an LF file patched through a text-mode read/write gains a byte per line. On this Linux host that path was reproduced by forcing the output separator: the LF-dominant fixture went from 8,400 bytes with 300 LF to 8,702 bytes with 300 CRLF, <code>git diff --numstat</code> 300 300, <code>git ls-files --eol</code> <code>i/lf w/crlf</code>.</p>
+<p>The consequence for debugging is the part teams underestimate. The defect is host-dependent and silently so: a Linux developer cannot reproduce the Windows report, a Windows developer cannot reproduce the Linux one, and both describe the same bug in the same code. The mechanism is documented write-side translation rather than an execution on Windows — this run has no Windows host and says so.</p>
+<h2 id="assertions-a-reader-can-run">Assertions a reader can run</h2>
+<p>Three checks catch this class of failure in a harness, and each is cheap.</p>
+<p>First, compare termini in bytes, before and after, and require the CRLF count to be unchanged by a content edit. Counting is two lines:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span><span style="color:#66d9ef">def</span> <span style="color:#a6e22e">termini</span>(b: bytes):
+</span></span><span style="display:flex;"><span>    crlf <span style="color:#f92672">=</span> b<span style="color:#f92672">.</span>count(<span style="color:#e6db74">b</span><span style="color:#e6db74">&#34;</span><span style="color:#ae81ff">\r\n</span><span style="color:#e6db74">&#34;</span>)
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">return</span> {<span style="color:#e6db74">&#34;bytes&#34;</span>: len(b), <span style="color:#e6db74">&#34;crlf&#34;</span>: crlf, <span style="color:#e6db74">&#34;bare_lf&#34;</span>: b<span style="color:#f92672">.</span>count(<span style="color:#e6db74">b</span><span style="color:#e6db74">&#34;</span><span style="color:#ae81ff">\n</span><span style="color:#e6db74">&#34;</span>) <span style="color:#f92672">-</span> crlf}
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>before <span style="color:#f92672">=</span> termini(Path(path)<span style="color:#f92672">.</span>read_bytes())   <span style="color:#75715e"># record this BEFORE the write</span>
+</span></span><span style="display:flex;"><span><span style="color:#75715e"># ... the write under test ...</span>
+</span></span><span style="display:flex;"><span>after <span style="color:#f92672">=</span> termini(Path(path)<span style="color:#f92672">.</span>read_bytes())
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">assert</span> after[<span style="color:#e6db74">&#34;crlf&#34;</span>] <span style="color:#f92672">==</span> before[<span style="color:#e6db74">&#34;crlf&#34;</span>]      <span style="color:#75715e"># 8,700 -&gt; 8,402 bytes fails here; 300 -&gt; 150 fails too</span>
+</span></span></code></pre></div><p>Equality rather than presence is the point: <code>(before[&quot;crlf&quot;] &gt; 0) == (after[&quot;crlf&quot;] &gt; 0)</code> would pass a file with 150 of its 300 terminators rewritten. The check was run against three byte states, recorded in <code>experiment5_assertion.json</code>: the bytes-preserving edit passes, the text-mode rewrite fails, and a synthetic half-rewritten file — 300 CRLF reduced to 150 CRLF and 150 bare LF — fails on equality while passing the presence-only form. An append keeps the CRLF count equal and is caught by <code>bare_lf</code> rising from 0 to 1, which is the append row of Table 1.</p>
+<p>Second, never accept a whole-file diff as a real change. If <code>git diff --numstat</code> deletions equal the file&rsquo;s line count and the task was a one-line edit, fail the step — do not report success.</p>
+<p>Third, check the review command and the committed bytes separately. <code>git diff --numstat</code>, <code>git diff --ignore-cr-at-eol --numstat</code>, <code>git ls-files --eol</code> and <code>git cat-file -p HEAD:&lt;path&gt; | wc -c</code> answer four different questions: what changed, what changed ignoring termini, what the index thinks of the worktree, and what the blob holds. Run all four before saying a change is one line.</p>
+<p>The write itself has a correct primitive. Keeping the bytes and doing the replacement on bytes is the whole fix:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span>data <span style="color:#f92672">=</span> open(path, <span style="color:#e6db74">&#34;rb&#34;</span>)<span style="color:#f92672">.</span>read()
+</span></span><span style="display:flex;"><span>data <span style="color:#f92672">=</span> data<span style="color:#f92672">.</span>replace(old_line, new_line, <span style="color:#ae81ff">1</span>)
+</span></span><span style="display:flex;"><span>open(path, <span style="color:#e6db74">&#34;wb&#34;</span>)<span style="color:#f92672">.</span>write(data)
+</span></span></code></pre></div><p><code>open(..., newline='')</code> does the same job for text work, because the documentation for that value is &ldquo;line endings are returned to the caller untranslated&rdquo; on read and &ldquo;no translation takes place&rdquo; on write — the arm measured above at 8,702 bytes with all 300 CRLF intact. What does not work is reaching for a repository setting after the fact, and the fixture&rsquo;s numbers are the reason: the blob was already LF.</p>
+<h2 id="what-the-layers-are-still-good-for">What the layers are still good for</h2>
+<p><code>core.safecrlf</code> is the one setting that addresses the danger directly rather than the symptom. Its documentation is blunt about the risk — &ldquo;CRLF conversion bears a slight chance of corrupting data&rdquo; and &ldquo;A file that contains a mixture of LF and CRLF before the commit cannot be recreated by Git&rdquo; — and says that setting the variable to <code>true</code> &ldquo;makes Git check if converting CRLF is reversible when end-of-line conversion is active&rdquo; (<a href="https://git-scm.com/docs/git-config#Documentation/git-config.txt-coresafecrlf">git-scm.com/docs/git-config#Documentation/git-config.txt-coresafecrlf</a>). It was not measured in this run, and it would not have stopped the write measured above — it evaluates conversion at add and checkout — but it does turn an irreversible mixed file into a refusal, which is the append arm&rsquo;s failure mode.</p>
+<p>If a rewritten file has not been staged, the damage is worktree-only: <code>git checkout -f -- .</code> restores the committed bytes, and that column of the first repair pass recorded 8,700 bytes and 300 CRLF after the restore in all five configurations it covered — the <code>no_config</code> control plus the four layers <code>core.autocrlf=true</code>, <code>core.autocrlf=input</code>, <code>text=auto</code> and <code>text eol=crlf</code>. That pass is kept in the evidence directory under a <code>superseded</code> name because its later columns were measured in the wrong order; the restore observation predates the ordering error and is reported here only for that. Once the rewrite is committed, no checkout, <code>gitattributes</code> line or <code>autocrlf</code> value restores the original 8,700-byte CRLF blob — the repository stores 8,402 bytes of LF, which is the rewrite itself. What <code>core.autocrlf=true</code> and <code>text eol=crlf</code> do is re-expand that stored LF blob to 8,702 bytes with 300 CRLF on the next checkout: the same termini, two bytes longer for the edited line. That conceals the rewrite in those worktrees while the repository keeps the LF blob, and <code>git add --renormalize</code> was not measured at all.</p>
+<h2 id="method-limits-and-what-was-not-measured">Method, limits and what was not measured</h2>
+<p>One host: Ubuntu 24.04.5, git 2.43.0, CPython 3.12.3, GNU sed 4.9, all runs on 2026-12-20 between 06:13Z and 06:57Z inside the task&rsquo;s scratch directory. One fixture shape: 300 lines, ASCII, CRLF-dominant, one repository, no merge, no large file. The Windows direction is the same primitive with a forced output separator, not an execution on Windows. The fresh-checkout column is blob re-materialisation from <code>HEAD</code>, not a literal <code>git clone</code>, because the run&rsquo;s workspace rules forbid local clones and hard links. <code>git add --renormalize</code>, <code>core.eol</code>, <code>core.safecrlf</code> enforcement, three-way apply and <code>patch -l</code> were not measured, and two of the eight measured arm runs being destructive — the text-mode read/write on the CRLF fixture and the forced-CRLF text write on the LF fixture — is why the claim in this article is about the default write path rather than about most write paths.</p>
+<p>One harness finding is worth carrying forward, because it invalidates a whole class of measurement: capturing <code>git diff</code> output with <code>subprocess.run(..., text=True)</code> decodes the patch with universal newlines, strips the CR bytes out of its context lines, and makes a patch that should fail apply cleanly. The first write-arm pass hit it — it reported <code>patch_applies: true</code> for the destructive arm — and that pass is kept verbatim as <code>run_experiment1_superseded_text_capture.py</code> and <code>experiment1_write_arms_superseded_text_capture.json</code>. Both the patch matrix and the per-arm column in Table 1 were re-run reading bytes, and the mirrored LF fixture shows the same inversion with the direction. If a harness reports <code>patch_applies: true</code> on a rewrite, check how the patch was captured before believing it.</p>
+<p>The neighbouring failure is worth separating. An agent that meets bytes which do not decode at all gets an exception and a traceback — that is a different article, on <a href="/posts/agent-tool-output-invalid-utf8-2026/">invalid UTF-8 in tool output</a>. Text normalised inside a memory store never touches a file and produces no diff, which is a third case, on <a href="/posts/agent-memory-unicode-normalization-entity-split-2026/">entity splits after Unicode normalisation</a>. What an agent&rsquo;s git configuration leaks into history is the fourth, on <a href="/posts/zcode-glm-coding-agent-git-history-leak-2026/">git history leaks</a>, and the argument for gating commits at all is the fifth, in <a href="/posts/procoder-commit-gate-discipline/">commit gate discipline</a>. In all four the symptom names a different component; here it names the write.</p>
+<h2 id="evidence-files">Evidence files</h2>
+<p>Fixture builder, arm runner and both repair matrices, as run on 2026-12-20. All files are first-party, contain no credentials and no host paths, and are published so the numbers can be re-derived rather than trusted.</p>
+<ul>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-write-newline-normalization-2026/METHOD.md">METHOD.md</a> — fixture pattern, arm list, layering order</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-write-newline-normalization-2026/run_experiment1.py">run_experiment1.py</a> — builds both fixtures, runs the six write arms</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-write-newline-normalization-2026/experiment1_write_arms.json">experiment1_write_arms.json</a> — Table 1, per arm, raw</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-write-newline-normalization-2026/run_experiment3.py">run_experiment3.py</a> — the six-layer repair matrix</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-write-newline-normalization-2026/experiment3_repair_matrix.json">experiment3_repair_matrix.json</a> — Table 2, per layer, raw</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-write-newline-normalization-2026/run_experiment4.py">run_experiment4.py</a> — bytes-safe patch applicability</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-write-newline-normalization-2026/experiment4_patch_matrix.json">experiment4_patch_matrix.json</a> — both patches, both trees</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-write-newline-normalization-2026/run_experiment2.py">run_experiment2.py</a> — first repair pass, kept for the restore column</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-write-newline-normalization-2026/experiment2_repair_firstpass_superseded.json">experiment2_repair_firstpass_superseded.json</a> — its raw record, superseded after the ordering error</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-write-newline-normalization-2026/run_experiment1_superseded_text_capture.py">run_experiment1_superseded_text_capture.py</a> — the first write-arm runner, with the text-mode patch capture intact</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-write-newline-normalization-2026/experiment1_write_arms_superseded_text_capture.json">experiment1_write_arms_superseded_text_capture.json</a> — its raw record, the one with the inverted <code>patch_applies</code></li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-write-newline-normalization-2026/run_experiment5.py">run_experiment5.py</a> — the reader assertion run against three byte states</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-write-newline-normalization-2026/experiment5_assertion.json">experiment5_assertion.json</a> — equality versus presence-only results</li>
+</ul>
+<p>Re-running the scripts requires <code>git</code>, CPython 3.12 and GNU sed, plus <code>TMPDIR</code> set to a scratch directory; nothing else is fetched.</p>
+]]></content:encoded></item></channel></rss>
