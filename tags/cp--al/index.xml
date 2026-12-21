@@ -1,0 +1,191 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Cp -Al on RockB</title><link>https://baeseokjae.github.io/tags/cp--al/</link><description>Recent content in Cp -Al on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Sun, 20 Dec 2026 12:28:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/cp--al/index.xml" rel="self" type="application/rss+xml"/><item><title>Your Snapshot Shared Every Inode: Why a Hardlinked Workspace Rollback Restores the Damage</title><link>https://baeseokjae.github.io/posts/agent-workspace-hardlink-snapshot-rollback-2026/</link><pubDate>Sun, 20 Dec 2026 12:28:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-workspace-hardlink-snapshot-rollback-2026/</guid><description>A ten-arm fixture on ext4: with a snapshot made by a hardlink copy, 120 of 120 files shared one inode with the original, so an in-place truncate write changed the snapshot too and a tree-swap rollback restored 0 of 120 files, while temp-file-plus-rename, GNU sed -i and tar extraction broke the link and restored all 120. In the mixed arm, 60 of 120 came back.</description><content:encoded><![CDATA[<p>An agent deletes <code>src/</code> in a refactor it was not asked to do, and rewrites eleven files before the harness notices the diff is enormous. The harness does what it was built to do: it rolls the workspace back to the snapshot taken before the run. The directory listing looks right. File count right. Timestamps right. But the eleven files still contain the destructive edit, and two of them are <code>src/index.ts</code> and <code>src/schema.py</code>, so the next run starts from a tree that is neither the original nor the agent&rsquo;s work — it is a blend of both, with no marker saying which file came from where.</p>
+<p>The snapshot contained the damage because the snapshot was never a copy. <code>cp -al</code> produced a second <em>name</em> for the same <em>inode</em>, so when the agent truncated the file in place, it truncated the bytes that both names pointed at. Swapping the trees back swapped two names for two sets of bytes that were already identical.</p>
+<p>This article reports a ten-arm matrix on one ext4 host that separates the write paths that destroy a hardlinked snapshot from the ones that quietly save it, and ends with the four checks a harness can run after every rollback to tell &ldquo;restored&rdquo; from &ldquo;restored-looking&rdquo;.</p>
+<h2 id="one-inode-two-names">One inode, two names</h2>
+<p><code>cp</code> with <code>-l</code> (<code>--link</code>) does not copy file data: &ldquo;make hard links instead of copies of non-directories&rdquo; (<a href="https://www.gnu.org/software/coreutils/manual/html_node/cp-invocation.html">GNU coreutils manual, cp invocation</a>). A hard link is a directory entry pointing at an existing inode. <code>st_nlink</code> counts how many such entries exist. Nothing about the file&rsquo;s bytes changes when a second name appears, and nothing about the name changes when the bytes do.</p>
+<p>That is the whole mechanism, and it is also why the technique is popular: a 3.9 MB workspace gets a second tree at no measurable disk cost, because the bytes are not duplicated. The same property means the snapshot cannot protect anything that writes through the shared inode.</p>
+<p><code>rsync --link-dest</code> builds the identical structure by a different route — &ldquo;hardlink to files in DIR when unchanged&rdquo; (<a href="https://download.samba.org/pub/rsync/rsync.1">rsync manual</a>) — so a rollback scheme is not safe because it avoids <code>cp -al</code>. The rsync manual states the consequence in its own words: &ldquo;If rsync updates a file that has extra hard-link connections to files outside the transfer, that linkage will be broken.&rdquo; It then warns that <code>--inplace</code> exists to avoid that breakage — and that using it means &ldquo;no unintended changes happen due to lingering hard links&rdquo;, which is the same hazard from the other side.</p>
+<p>This is not the scratch-directory collision problem, where two runs land on the same path and <code>mkdtemp</code> fixes it (that case is covered in <a href="https://baeseokjae.github.io/posts/agent-scratch-dir-collision-2026/">two runs on one scratch path</a>). Here there is no collision at all: every path is distinct, permissions are correct, and both names work perfectly. They just point at one object.</p>
+<h2 id="the-fixture-and-the-matrix">The fixture and the matrix</h2>
+<p>One directory, 120 text files of 32,768 bytes in four subdirectories, 3,932,160 bytes apparent per tree. Each file starts with a literal header <code>STATE=baseline FILE=NNN</code> followed by deterministic filler derived from a hash, so any byte-level change is detectable per file and <code>sed -i 's/baseline/corrupt/'</code> has a token to replace. The fixture is rebuilt from scratch for every arm, so no arm inherits inodes from the previous one.</p>
+<p>Per arm: build the tree, snapshot it, record inode and <code>st_nlink</code> per file, apply exactly one write path to the live tree only, re-hash both trees, then roll back the way a harness does — <code>rename workspace dirty</code>, <code>rename snapshot workspace</code> — and re-hash again.</p>
+<p>Measured on 2026-12-20 between 12:15:16Z and 12:15:20Z: ext4 on <code>/dev/sda1</code>, kernel 7.0.0-1020-oracle (aarch64), cp (GNU coreutils) 9.4, rsync 3.2.8 protocol 31, sed (GNU sed) 4.9, tar (GNU tar) 1.35, CPython 3.12.3, bash 5.2.21. No reflink, no overlayfs, no NFS involved. Every row below is one fresh 120-file fixture and one snapshot.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Arm (the only variable)</th>
+					<th>Snapshot</th>
+					<th>Snapshot files changed by the edit</th>
+					<th><code>st_nlink</code> after</th>
+					<th>Rollback restored</th>
+					<th>Still aliased with discarded tree</th>
+					<th><code>du</code> of parent, both trees</th>
+					<th><code>df</code> freed on deleting one tree</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>truncate in place (<code>open(path, &quot;w&quot;)</code>)</td>
+					<td><code>cp -al</code></td>
+					<td>120 / 120</td>
+					<td>2 (120 files)</td>
+					<td>0 / 120</td>
+					<td>120</td>
+					<td>3,977,216 B</td>
+					<td>20,480 B</td>
+			</tr>
+			<tr>
+					<td>append (<code>open(path, &quot;a&quot;)</code>)</td>
+					<td><code>cp -al</code></td>
+					<td>120 / 120</td>
+					<td>2 (120 files)</td>
+					<td>0 / 120</td>
+					<td>120</td>
+					<td>4,468,736 B</td>
+					<td>20,480 B</td>
+			</tr>
+			<tr>
+					<td>seek + write (<code>open(path, &quot;r+&quot;)</code>)</td>
+					<td><code>cp -al</code></td>
+					<td>120 / 120</td>
+					<td>2 (120 files)</td>
+					<td>0 / 120</td>
+					<td>120</td>
+					<td>3,977,216 B</td>
+					<td>20,480 B</td>
+			</tr>
+			<tr>
+					<td><code>shutil.copyfile</code> (Python 3.12.3)</td>
+					<td><code>cp -al</code></td>
+					<td>120 / 120</td>
+					<td>2 (120 files)</td>
+					<td>0 / 120</td>
+					<td>120</td>
+					<td>3,977,216 B</td>
+					<td>20,480 B</td>
+			</tr>
+			<tr>
+					<td><code>rsync --link-dest</code>, then truncate</td>
+					<td><code>rsync -a --link-dest</code></td>
+					<td>120 / 120</td>
+					<td>2 (120 files)</td>
+					<td>0 / 120</td>
+					<td>120</td>
+					<td>3,977,216 B</td>
+					<td>20,480 B</td>
+			</tr>
+			<tr>
+					<td>temp file + <code>os.replace</code></td>
+					<td><code>cp -al</code></td>
+					<td>0 / 120</td>
+					<td>1 (120 files)</td>
+					<td>120 / 120</td>
+					<td>0</td>
+					<td>7,909,376 B</td>
+					<td>380,928 B</td>
+			</tr>
+			<tr>
+					<td>GNU <code>sed -i</code></td>
+					<td><code>cp -al</code></td>
+					<td>0 / 120</td>
+					<td>1 (120 files)</td>
+					<td>120 / 120</td>
+					<td>0</td>
+					<td>7,909,376 B</td>
+					<td>3,952,640 B</td>
+			</tr>
+			<tr>
+					<td><code>tar -xpf</code> over the existing tree</td>
+					<td><code>cp -al</code></td>
+					<td>0 / 120</td>
+					<td>1 (120 files)</td>
+					<td>120 / 120</td>
+					<td>0</td>
+					<td>15,867,904 B</td>
+					<td>3,952,640 B</td>
+			</tr>
+			<tr>
+					<td>mixed: 60 in place, 60 via rename</td>
+					<td><code>cp -al</code></td>
+					<td>60 / 120</td>
+					<td>2 (60), 1 (60)</td>
+					<td>60 / 120</td>
+					<td>60</td>
+					<td>5,943,296 B</td>
+					<td>1,986,560 B</td>
+			</tr>
+			<tr>
+					<td>control: <code>cp -a</code> full copy, truncate</td>
+					<td><code>cp -a</code></td>
+					<td>0 / 120</td>
+					<td>1 (120 files)</td>
+					<td>120 / 120</td>
+					<td>0</td>
+					<td>7,909,376 B</td>
+					<td>3,952,640 B</td>
+			</tr>
+	</tbody>
+</table>
+<p>The accounting columns are one measurement point, not a per-row choice: every <code>du</code> and <code>df</code> figure in the table was recorded after the edit and after the tree-swap rollback, while both the restored tree and the discarded one were still on disk, and before the discarded tree was deleted. <code>du</code> is one invocation over the parent directory holding both trees; GNU <code>du</code> counts a multiply-linked file once per invocation, so the hardlinked rows report roughly one tree (3,977,216 B, including directory blocks) and the independent-copy rows report two (7,909,376 B). That is the documented behaviour: &ldquo;if two or more hard links point to the same file, only one of the hard links is counted&rdquo; and the argument order decides which (<a href="https://www.gnu.org/software/coreutils/manual/html_node/du-invocation.html">GNU coreutils manual, du invocation</a>). The freed-bytes column is <code>df</code> availability, and it is the weakest number in the table: across the three samples taken inside a single arm the same metric moved by up to 11,911,168 B (the <code>tar -xpf</code> arm), and the largest per-arm total change was 8,757,248 B. Every value in that column is smaller than that spread, so read it as corroboration of the <code>du</code> accounting rather than as a measurement in its own right; the 380,928 B in the <code>os.replace</code> row in particular is not separable from the noise, and should be read as &ldquo;not measurable here&rdquo; rather than as a real number. The 20,480 B rows are also a floor of measurement precision — one directory block — but they agree with <code>du</code>: after the swap, one tree is all that exists.</p>
+<h2 id="why-the-split-exists-replacing-bytes-versus-replacing-the-name">Why the split exists: replacing bytes versus replacing the name</h2>
+<p>Five of the ten arms destroyed the snapshot&rsquo;s contents outright and four preserved them; the tenth, the mixed arm, did both to half the files. The split does not follow the tool — it follows whether the write path keeps the inode it opened. The five are exactly the arms that write through the shared inode: the four <code>cp -al</code> in-place arms, plus <code>rsync --link-dest</code> followed by the same truncate, which is why swapping the snapshot command does not fix anything. The four are the arms that replace the name instead (temp file plus <code>os.replace</code>, GNU <code>sed -i</code>, <code>tar -xpf</code>) or never share an inode at all (the <code>cp -a</code> control).</p>
+<p><code>open(path, &quot;w&quot;)</code> truncates the existing inode to length zero and writes into it. So does <code>&quot;a&quot;</code>, which seeks to the end and extends. So does <code>&quot;r+&quot;</code>. So does <code>shutil.copyfile</code>, which opens the destination in <code>wb</code> mode and streams into it. In all four cases the snapshot&rsquo;s second name now exposes the new bytes, <code>st_nlink</code> stays at 2, and the &ldquo;backup&rdquo; advances in lockstep with the damage. The append arm shows the same thing with growth instead of truncation: each file grew from 32,768 to 32,787 B, so one tree&rsquo;s apparent size went from 3,932,160 to 3,934,440 B — a 19-byte append per file, 2,280 B per tree — and both trees grew together, because there was only ever one set of bytes. The rollback then restored the longer file to both names.</p>
+<p>The surviving paths do something structurally different: they never write through the shared inode at all.</p>
+<ul>
+<li><code>os.replace</code> renames a fully written temporary file over the target, so the target name moves to a different inode. <code>st_nlink</code> on the old inode drops to 1 (it is now named only by the snapshot) and the rollback finds the original bytes untouched. CPython&rsquo;s own wording is narrower than the folklore: &ldquo;Rename the file or directory src to dst. … If dst exists and is a file, it will be replaced silently if the user has permission.&rdquo; (<a href="https://docs.python.org/3/library/os.html">os.replace</a>).</li>
+<li>GNU <code>sed -i</code>, in the manual&rsquo;s own words, does its edit &ldquo;by creating a temporary file and sending output to this file rather than to the standard output&rdquo;, then renames it over the original name when the input ends (<a href="https://www.gnu.org/software/sed/manual/sed.html">GNU sed manual</a>). Measured here: 120 of 120 links broken even though the substitution changed content in all 120 files. A <code>sed -i</code> that matches nothing still breaks the link, which is why an &ldquo;I only rewrote one file&rdquo; story and a 120-file relink are not contradictory.</li>
+<li><code>tar -xpf</code> of a payload archive over the existing tree removed each file name and created a fresh one on GNU tar 1.35 — 120 links broken, snapshot intact. This is the least portable row in the table: GNU tar&rsquo;s own manual documents an <code>--overwrite</code> option for the opposite behaviour, writing &ldquo;into the file system without regard to the files already on the system&rdquo; (<a href="https://www.gnu.org/software/tar/manual/html_node/Overwrite-Old-Files.html">GNU tar manual, overwriting old files</a>), so a different tar build or flag can land on either side of this line. Treat the tar row as version-specific and check your own build.</li>
+<li>The <code>cp -a</code> control shows the write path was never the problem: the identical truncation that destroyed five snapshots did nothing to an independent copy, and the rollback restored all 120 files.</li>
+</ul>
+<p>The practical consequence is that a harness cannot audit its snapshot policy by reading the tools the agent uses. The same agent, in one run, writes three files with an editor that renames and one file with a library that truncates. The first three are recoverable and the fourth is gone, and nothing in the rollback reports the difference.</p>
+<h2 id="the-mixed-tree-is-the-dangerous-case">The mixed tree is the dangerous case</h2>
+<p>Real runs do not pick one arm. The ninth fixture wrote files with even indices in place (<code>open(path, &quot;w&quot;)</code>) and files with odd indices via temp-plus-rename, which is what a repository looks like when an agent edits some files with a patch tool and rewrites others with a script.</p>
+<p>Result: <code>st_nlink</code> was 2 for 60 files and 1 for 60. The snapshot held new bytes for 60 files and original bytes for 60. The tree-swap rollback restored 60 of 120 files and returned 60 with the agent&rsquo;s edits intact, and those 60 still shared an inode with the discarded tree — the signature that they were never restored, only renamed.</p>
+<p>That is the worst possible output, because it defeats the operator&rsquo;s inspection routine. A rollback that restored nothing is obvious the moment you open a file. A rollback that restored 60 of 120 files looks like a restored tree: the directory exists, the file count matches, <code>git status</code> shows the edits you expected to be gone as gone — for the files that did get restored. The 60 damaged files sit inside a tree that has already been accepted as clean, and the next run commits from it.</p>
+<h2 id="the-disk-that-agrees-with-you">The disk that agrees with you</h2>
+<p>The accounting fails in the same direction as the rollback, which is why the mistake survives review. <code>du</code> on each tree, run separately, reports 3,952,640 B twice — 7,905,280 B of &ldquo;storage&rdquo;. One <code>du</code> over the parent reports 3,977,216 B, because a single invocation counts each inode once. Monitoring that sums per-directory metrics from separate invocations will bill you for two trees and store one. Deleting either tree frees one directory block (20,480 B measured here) and nothing else, because every file still has a name in the other tree.</p>
+<p>So the operator&rsquo;s evidence — that every snapshot costs almost nothing — is exactly consistent with the failing configuration, and no number of those snapshots is a second copy of anything. Cost models for snapshotting agent sandboxes usually discuss this as a density and billing question, <a href="https://baeseokjae.github.io/posts/snapshots-and-copy-on-write-the-economics-of-agent-sandboxes/">paying for divergence rather than the whole VM</a>; that framing is about how much a snapshot costs, not about whether the bytes it names can still change after the snapshot is taken. This article is the second question.</p>
+<h2 id="the-repair">The repair</h2>
+<p>The rule that follows is short: a snapshot must never share an inode with the tree it protects. Anything else is a bookmark, not a backup.</p>
+<p>Three ways to get there, in the order most teams should consider them:</p>
+<ol>
+<li>Snapshot with a copy that does not link. <code>cp -a</code> and <code>rsync -a --copy-dest</code> are the plain versions; they cost the full tree in bytes and give you a snapshot whose contents cannot move under you. On the fixture that is 3,952,640 B of bytes actually written instead of a second name for the same bytes.</li>
+<li>If the filesystem supports reflinks (btrfs, XFS with <code>reflink=1</code>, and ZFS or APFS in their own forms), copy-on-write gives you both properties: instant, cheap, and private per file. ext4 without reflink does not, and a scheme that depends on reflink silently degrades to a full copy or to a link on hosts that lack it. Verify with <code>cp --reflink=always</code>, which fails loudly instead of falling back.</li>
+<li>If you keep hardlink snapshots for cost reasons, you must prevent the second name from being written through — which means controlling every writer, including the ones inside SDKs you did not write. That is the option that produced the table above.</li>
+</ol>
+<p>Whichever you choose, keep the snapshot somewhere the agent cannot reach. A snapshot on the same writable path is a rollback mechanism only for accidents that do not touch the path.</p>
+<h2 id="four-checks-after-every-rollback">Four checks after every rollback</h2>
+<p>The rollback is the operation nobody validates, because it runs when things are already bad. The function below runs four checks after the swap, and they do not all catch the same failure. The file count catches a tree that lost files, and the canary hash catches a rollback that restored nothing at all: with a hardlinked snapshot and an in-place truncate, the canary is the damaged bytes and its digest differs from the baseline. Neither of those catches a mixed one: a half-restored tree keeps its file count, and a canary that happens to be one of the files written through a replaced name still matches the baseline, so both checks report no problems while the rest of the tree holds the agent&rsquo;s edits. The two checks that fire on the mixed case are the shared-inode test and the <code>st_nlink</code> test.</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span><span style="color:#f92672">import</span> hashlib<span style="color:#f92672">,</span> os<span style="color:#f92672">,</span> pathlib
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">def</span> <span style="color:#a6e22e">state</span>(root):
+</span></span><span style="display:flex;"><span>    out <span style="color:#f92672">=</span> {}
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">for</span> p <span style="color:#f92672">in</span> sorted(pathlib<span style="color:#f92672">.</span>Path(root)<span style="color:#f92672">.</span>rglob(<span style="color:#e6db74">&#34;*&#34;</span>)):
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">if</span> p<span style="color:#f92672">.</span>is_file():
+</span></span><span style="display:flex;"><span>            st <span style="color:#f92672">=</span> p<span style="color:#f92672">.</span>stat()
+</span></span><span style="display:flex;"><span>            out[str(p<span style="color:#f92672">.</span>relative_to(root))] <span style="color:#f92672">=</span> (st<span style="color:#f92672">.</span>st_ino, st<span style="color:#f92672">.</span>st_nlink,
+</span></span><span style="display:flex;"><span>                                             hashlib<span style="color:#f92672">.</span>sha256(p<span style="color:#f92672">.</span>read_bytes())<span style="color:#f92672">.</span>hexdigest())
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">return</span> out
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">def</span> <span style="color:#a6e22e">verify_rollback</span>(work, dirty, baseline, canary):
+</span></span><span style="display:flex;"><span>    now, dirty_now <span style="color:#f92672">=</span> state(work), state(dirty)
+</span></span><span style="display:flex;"><span>    problems <span style="color:#f92672">=</span> []
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">if</span> len(now) <span style="color:#f92672">!=</span> len(baseline):
+</span></span><span style="display:flex;"><span>        problems<span style="color:#f92672">.</span>append(<span style="color:#e6db74">f</span><span style="color:#e6db74">&#34;file count </span><span style="color:#e6db74">{</span>len(now)<span style="color:#e6db74">}</span><span style="color:#e6db74"> != baseline </span><span style="color:#e6db74">{</span>len(baseline)<span style="color:#e6db74">}</span><span style="color:#e6db74">&#34;</span>)
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">if</span> now<span style="color:#f92672">.</span>get(canary, (<span style="color:#e6db74">&#34;&#34;</span>, <span style="color:#ae81ff">0</span>, <span style="color:#e6db74">&#34;&#34;</span>))[<span style="color:#ae81ff">2</span>] <span style="color:#f92672">!=</span> baseline[canary][<span style="color:#ae81ff">2</span>]:
+</span></span><span style="display:flex;"><span>        problems<span style="color:#f92672">.</span>append(<span style="color:#e6db74">f</span><span style="color:#e6db74">&#34;canary </span><span style="color:#e6db74">{</span>canary<span style="color:#e6db74">}</span><span style="color:#e6db74"> does not match baseline bytes&#34;</span>)
+</span></span><span style="display:flex;"><span>    shared <span style="color:#f92672">=</span> [k <span style="color:#66d9ef">for</span> k <span style="color:#f92672">in</span> now <span style="color:#66d9ef">if</span> k <span style="color:#f92672">in</span> dirty_now <span style="color:#f92672">and</span> now[k][<span style="color:#ae81ff">0</span>] <span style="color:#f92672">==</span> dirty_now[k][<span style="color:#ae81ff">0</span>]]
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">if</span> shared:
+</span></span><span style="display:flex;"><span>        problems<span style="color:#f92672">.</span>append(<span style="color:#e6db74">f</span><span style="color:#e6db74">&#34;</span><span style="color:#e6db74">{</span>len(shared)<span style="color:#e6db74">}</span><span style="color:#e6db74"> restored files share an inode with the discarded tree&#34;</span>)
+</span></span><span style="display:flex;"><span>    stale <span style="color:#f92672">=</span> [k <span style="color:#66d9ef">for</span> k, v <span style="color:#f92672">in</span> now<span style="color:#f92672">.</span>items() <span style="color:#66d9ef">if</span> v[<span style="color:#ae81ff">1</span>] <span style="color:#f92672">!=</span> <span style="color:#ae81ff">1</span>]
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">if</span> stale:
+</span></span><span style="display:flex;"><span>        problems<span style="color:#f92672">.</span>append(<span style="color:#e6db74">f</span><span style="color:#e6db74">&#34;</span><span style="color:#e6db74">{</span>len(stale)<span style="color:#e6db74">}</span><span style="color:#e6db74"> files still have st_nlink != 1&#34;</span>)
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">return</span> problems
+</span></span></code></pre></div><p>The first two checks are the obvious ones — count and a canary hash taken before the run — and they are also the weakest: they catch a rollback that restored nothing, and they pass a tree that restored half of it. The third is the one that distinguishes &ldquo;restored&rdquo; from &ldquo;shared and then edited&rdquo;: after a real rollback, the restored tree and the discarded tree must not contain the same inode. The fourth is a direct read of the aliasing condition, and it fires even in the mixed arm where 60 files look fine.</p>
+<p>Run the function above against three shapes on this host and it separates them cleanly. On a four-file fixture with a link snapshot and an in-place truncate it returned three problems, and the harness printed exactly those three lines: the canary <code>f000.txt</code> did not match baseline bytes, four restored files shared an inode with the discarded tree, and four files still had <code>st_nlink</code> of 2. With a link snapshot and temp-plus-rename it returned nothing; with a full copy and an in-place truncate it returned nothing. Note what it did not report: a count of four damaged files. The function only compares bytes for the one canary you name, so the per-file byte comparison that counted four damaged files comes from the surrounding harness in <code>alias-check.py</code>, not from the four checks above. That is the behaviour you want from a post-condition: silent when the rollback held, loud on the exact file set that did not.</p>
+<p>If your harness cannot tolerate the cost of hashing the whole tree, keep the count check and the canary hash and add one more: hash the tree once at snapshot time, store the digest in the run record, and re-hash after rollback. That is the same assertion with a cheaper failure mode, and it still catches the mixed case, because a mixed tree&rsquo;s digest does not match.</p>
+<h2 id="what-this-does-not-cover">What this does not cover</h2>
+<p>One host, one filesystem (ext4 on <code>/dev/sda1</code>), 120 files of one size, no concurrent writer during the rollback, and only two snapshot tools (<code>cp -al</code> and <code>rsync --link-dest</code>) plus <code>cp -a</code> as the control. The write arms are library calls — open modes, <code>shutil.copyfile</code>, <code>os.replace</code>, <code>sed -i</code>, <code>tar -xpf</code> — not the source of any named editor or agent SDK, so this article tells you which pattern a tool uses only where the pattern itself was measured. <code>git restore</code> and <code>git checkout</code> were not measured and nothing here should be read as a claim about them. Reflink, overlayfs, NFS and APFS are outside the matrix, and the tar row is version-specific.</p>
+<p>The measurement was performed locally on the author&rsquo;s host with the versions named above; the run records are not published as a downloadable set, and the table plus the check above are what you are meant to reproduce against your own snapshot scheme. Results on another filesystem, file size profile or tar build will differ in the details and not in the mechanism.</p>
+<p>Three neighbours are worth reading next. If your recovery strategy is replaying steps from a log rather than restoring bytes, the failure mode is different but the question is the same one — <a href="https://baeseokjae.github.io/posts/agent-crash-restart-step-replay-2026/">what actually survived the crash</a>. And if the reason you have a snapshot at all is a writer that filled the disk, note that <a href="https://baeseokjae.github.io/posts/agent-memory-disk-full-partial-write-2026/">the write path that survives this aliasing</a> is <code>os.replace</code> on <code>ENOSPC</code> — the same replace that broke the link and saved the snapshot here. The descriptor-domain version of &ldquo;two names, one object&rdquo; is <a href="https://baeseokjae.github.io/posts/agent-log-rotation-open-fd-2026/">a log rotated out from under a live writer</a>: there the inode survives and the path moves, here the inode is what gets written through. Both are cases where the name you check and the bytes that change are two different things.</p>
+]]></content:encoded></item></channel></rss>
