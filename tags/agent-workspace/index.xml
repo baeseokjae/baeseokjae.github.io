@@ -1,4 +1,182 @@
-<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Agent Workspace on RockB</title><link>https://baeseokjae.github.io/tags/agent-workspace/</link><description>Recent content in Agent Workspace on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Sun, 20 Dec 2026 00:00:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/agent-workspace/index.xml" rel="self" type="application/rss+xml"/><item><title>Eleven Answers, One Commit: What a Depth-1 Workspace Hides From Your Agent (2026)</title><link>https://baeseokjae.github.io/posts/agent-workspace-shallow-clone-history-2026/</link><pubDate>Sun, 20 Dec 2026 00:00:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-workspace-shallow-clone-history-2026/</guid><description>One fixture repository, five clone shapes, sixteen history questions: eleven answered with exit 0 and a wrong value, four questions failed loudly across eleven rows, and one loud failure became a clean zero through a pipe. Includes the boundary-commit blame result and a measured repair recipe.</description><content:encoded><![CDATA[<p>Your agent is asked who last touched a line, and runs <code>git blame</code>. It gets exit 0, empty stderr, and a name with a date. In a depth-1 workspace that answer is the truncation point, not the author: every line in the file is attributed to the single commit the workspace actually contains. Nothing in the exit status says so. The agent reports it as a fact.</p>
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Agent Workspace on RockB</title><link>https://baeseokjae.github.io/tags/agent-workspace/</link><description>Recent content in Agent Workspace on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Mon, 21 Dec 2026 00:00:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/agent-workspace/index.xml" rel="self" type="application/rss+xml"/><item><title>Atomic Saves Kill the Watch: Why Your Agent's Edit Never Reaches the Reloader (2026)</title><link>https://baeseokjae.github.io/posts/agent-file-watch-inode-swap-2026/</link><pubDate>Mon, 21 Dec 2026 00:00:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-file-watch-inode-swap-2026/</guid><description>A 24-arm fixture on ext4 shows a file-path inotify watch dying on the first inode-replacing save in 6 of 6 arms while a directory watch survives 12 of 12, plus ENOSPC at 95,817 watches with 13 GB free and one IN_Q_OVERFLOW hiding 24,576 of 32,768 creates.</description><content:encoded><![CDATA[<p>An agent saves a file, the watcher downstream says nothing, and the run reports success. That silence has two very different causes: in <a href="https://baeseokjae.github.io/posts/local-agent-stall-watchdog-2026/">A Stalled Local Agent Still Looks Healthy</a> the silence is a slow model server — a 1,361-token prefill left an Ollama stream byte-silent for 77.98 s, and the fix is a longer timeout — while here the model is irrelevant, the bytes land correctly, and the kernel has already delivered the only event it will ever deliver. The distinction from the other direction is the same shape: two names sharing one inode keep one watch, so a hard-linked copy is still watched, but one name pointed at a new inode drops the watch entirely — and it is that second case that quietly disconnects reloaders. This post measures the second case on one host, four save modes, two watch shapes and three repeats per arm, and reports where the boundary actually falls.</p>
+<p>One scoping sentence before anything else, because the title is broader than the measurement. Appending to a file does not kill a file-path watch, and rewriting a file in place does not kill it either. What kills it is a save that replaces the inode — the write-temp-then-rename pattern that editors, formatters, config writers and a great many agents use precisely because it is the safe way to save.</p>
+<h2 id="the-save-is-not-the-failure">The save is not the failure</h2>
+<p><code>os.replace</code> is documented as a silent save: &ldquo;If dst exists and is a file, it will be replaced silently if the user has permission.&rdquo; The same entry adds that &ldquo;If successful, the renaming will be an atomic operation (this is a POSIX requirement)&rdquo; (<a href="https://docs.python.org/3/library/os.html#os.replace">the <code>os.replace</code> docs</a>). So a reader who suspects their agent of corrupting a file by saving it &ldquo;unsafely&rdquo; is looking at the wrong half of the problem. On disk, after the rename, the content is the new content, <code>stat</code> reports a fresh mtime, and <code>ls -l</code> looks exactly like a successful save. Nothing was lost.</p>
+<p>What changed is which inode the pathname points at. The watcher&rsquo;s subscription was not to the pathname; it was to the old inode. In the fixture below, the replace arms alternated between two inode numbers on every write — 3224518 → 3224519 → 3224518 → 3224519 in <code>file/replace</code> repeat 1 — which is the ordinary behaviour of allocator reuse when a temp file is created and a target is unlinked per save. Each save hands the name to a different object. A watch on the name is a watch on whatever object held it at registration time.</p>
+<p>That is the whole failure. It is not a race, not a slow filesystem, not a partial write, and not something a retry fixes: the fourth save produces exactly as many events as the third, which is none.</p>
+<h2 id="what-the-kernel-actually-documents">What the kernel actually documents</h2>
+<p>Two man pages describe the pieces, and reading them together explains why the symptom is so quiet.</p>
+<p><code>inotify(7)</code> defines two watch-removal events. <code>IN_DELETE_SELF</code> means &ldquo;Watched file/directory was itself deleted&rdquo;, and the page adds that &ldquo;an <code>IN_IGNORED</code> event will subsequently be generated for the watch descriptor&rdquo;. <code>IN_IGNORED</code> itself means &ldquo;Watch was removed explicitly (<code>inotify_rm_watch(2)</code>) or automatically (file was deleted, or filesystem was unmounted)&rdquo; (<a href="https://man7.org/linux/man-pages/man7/inotify.7.html">inotify(7)</a>, Linux man-pages 6.20). The word &ldquo;automatically&rdquo; is doing all the work: the kernel removes the watch without any call from the watcher, and the only notification is an event that a watcher may never print.</p>
+<p><code>inotify_add_watch(2)</code> says what the watch is keyed to: &ldquo;A successful call to <code>inotify_add_watch()</code> returns a unique watch descriptor for this inotify instance, for the filesystem object (inode) that corresponds to path. &hellip; If the filesystem object was already being watched (perhaps via a different link to the same object), then the descriptor for the existing watch is returned&rdquo; (<a href="https://man7.org/linux/man-pages/man2/inotify_add_watch.2.html">inotify_add_watch(2)</a>). Two consequences follow directly. First, the subscription is to an inode, not to a path, so replacing the inode under a path is invisible to <code>inotify</code> as &ldquo;the same file changed&rdquo;. Second — and this is why hard links behave differently from renames — two names for one inode share one watch, so a snapshot made by hard-linking a tree stays watched while a snapshot made by copying it does not.</p>
+<p>Nothing in either page is an implementation detail you can opt out of. A watcher that registers a file path has exactly one inode of coverage, and the safe-save pattern destroys that coverage on the first save.</p>
+<h2 id="the-fixture-24-arms-four-save-modes-two-watch-shapes">The fixture: 24 arms, four save modes, two watch shapes</h2>
+<p>The harness is <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-file-watch-inode-swap-2026/fixture.py"><code>fixture.py</code></a>: Python standard library only, libc <code>inotify</code> reached through <code>ctypes</code> (<code>inotify_init1</code>, <code>inotify_add_watch</code>, <code>read</code>), no third-party packages, no network at run time. That constraint is not aesthetic — <code>inotifywait</code>, <code>fswatch</code> and <code>watchman</code> are absent on this host, and a fixture that depends on one of them measures that tool as much as the kernel.</p>
+<p>Each arm uses a fresh directory holding one target file, <code>config.yaml</code>, and runs four writes in sequence, recording per event the mask set, the name and the rename cookie, plus whether anything at all was delivered on each write. Liveness is read from <code>/proc/self/fdinfo/&lt;fd&gt;</code> as the count of <code>inotify wd:</code> lines — a read-only probe, which matters for a reason covered below.</p>
+<p>Four save modes:</p>
+<table>
+	<thead>
+			<tr>
+					<th>mode</th>
+					<th>what it does</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>append</code></td>
+					<td><code>open(path, &quot;a&quot;)</code>, write, <code>fsync</code></td>
+			</tr>
+			<tr>
+					<td><code>replace</code></td>
+					<td>write <code>.tmp-save</code> in the same directory, <code>fsync</code>, <code>os.replace(tmp, path)</code></td>
+			</tr>
+			<tr>
+					<td><code>unlink_create</code></td>
+					<td><code>os.unlink(path)</code>, then create and write</td>
+			</tr>
+			<tr>
+					<td><code>truncate_in_place</code></td>
+					<td><code>open(path, &quot;r+&quot;)</code>, <code>truncate(0)</code>, rewrite, <code>fsync</code></td>
+			</tr>
+	</tbody>
+</table>
+<p>Two watch shapes: <code>inotify_add_watch</code> on the target path, and on the parent directory. Mask: <code>IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE_SELF | IN_MOVE_SELF</code>. Three repeats per cell, four writes per arm: 24 arms, 96 writes.</p>
+<p>Host for every number below, as recorded at 2026-12-21T07:06:11Z: kernel <code>7.0.0-1020-oracle</code>, Python 3.12.3, uid 1001 (non-root), <code>ext4</code> on <code>/</code> mounted <code>rw,relatime,discard,errors=remount-ro,commit=30</code>, 13 GB free of 96 GB. The unedited output is <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-file-watch-inode-swap-2026/raw-2026-12-21.json"><code>raw-2026-12-21.json</code></a> and the run procedure is <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-file-watch-inode-swap-2026/method.md"><code>method.md</code></a>; both are published with this article.</p>
+<h2 id="what-the-fixture-measured">What the fixture measured</h2>
+<p>Every row below is three repeats, and the three repeats agreed exactly.</p>
+<table>
+	<thead>
+			<tr>
+					<th>watch shape</th>
+					<th>save mode</th>
+					<th>events on write 1</th>
+					<th>writes 2–4</th>
+					<th>watches registered after</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>file path</td>
+					<td><code>append</code></td>
+					<td><code>IN_MODIFY</code>, <code>IN_CLOSE_WRITE</code></td>
+					<td>delivered</td>
+					<td>1</td>
+			</tr>
+			<tr>
+					<td>file path</td>
+					<td><code>truncate_in_place</code></td>
+					<td><code>IN_MODIFY</code>, <code>IN_CLOSE_WRITE</code></td>
+					<td>delivered</td>
+					<td>1</td>
+			</tr>
+			<tr>
+					<td>file path</td>
+					<td><code>replace</code></td>
+					<td><code>IN_ATTRIB</code>, <code>IN_DELETE_SELF</code>, <code>IN_IGNORED</code></td>
+					<td><strong>nothing</strong></td>
+					<td><strong>0</strong></td>
+			</tr>
+			<tr>
+					<td>file path</td>
+					<td><code>unlink_create</code></td>
+					<td><code>IN_ATTRIB</code>, <code>IN_DELETE_SELF</code>, <code>IN_IGNORED</code></td>
+					<td><strong>nothing</strong></td>
+					<td><strong>0</strong></td>
+			</tr>
+			<tr>
+					<td>parent dir</td>
+					<td><code>append</code></td>
+					<td><code>IN_MODIFY</code>, <code>IN_CLOSE_WRITE</code></td>
+					<td>delivered</td>
+					<td>1</td>
+			</tr>
+			<tr>
+					<td>parent dir</td>
+					<td><code>truncate_in_place</code></td>
+					<td><code>IN_MODIFY</code>, <code>IN_CLOSE_WRITE</code></td>
+					<td>delivered</td>
+					<td>1</td>
+			</tr>
+			<tr>
+					<td>parent dir</td>
+					<td><code>replace</code></td>
+					<td><code>IN_CREATE</code>, <code>IN_MODIFY</code>, <code>IN_CLOSE_WRITE</code>, <code>IN_MOVED_FROM</code>, <code>IN_MOVED_TO</code></td>
+					<td>delivered</td>
+					<td>1</td>
+			</tr>
+			<tr>
+					<td>parent dir</td>
+					<td><code>unlink_create</code></td>
+					<td><code>IN_DELETE</code>, <code>IN_CREATE</code>, <code>IN_MODIFY</code>, <code>IN_CLOSE_WRITE</code></td>
+					<td>delivered</td>
+					<td>1</td>
+			</tr>
+	</tbody>
+</table>
+<p>The two dead rows are the article. Both are the file-path watch under an inode-replacing save: 6 of 6 arms across both modes and all three repeats received <code>IN_ATTRIB</code>, <code>IN_DELETE_SELF</code>, <code>IN_IGNORED</code> on write 1 and zero events on writes 2, 3 and 4, with <code>/proc/self/fdinfo</code> reporting no registered watches after write 1. The in-place modes kept one watch and delivered on all four writes in 6 of 6 arms. The directory watch never lost a subscription: 12 of 12 arms delivered on all four writes with one watch registered throughout.</p>
+<p>The leading <code>IN_ATTRIB</code> is worth naming rather than hiding, because it is not what a reader would predict from the documentation alone. On this ext4 instance the sequence begins with an attribute change — the target&rsquo;s link count dropping as the rename displaces it — before the self-delete and the ignore. It is an observed detail of this filesystem and this rename path; the portable part is <code>IN_DELETE_SELF</code> followed by <code>IN_IGNORED</code>, which is what the man page promises.</p>
+<p>The directory watch&rsquo;s <code>replace</code> row also shows why a directory watcher has to do slightly more work than &ldquo;any event means reload&rdquo;. One save produced five events, and the two that describe the actual save share a cookie: <code>IN_MOVED_FROM</code> on <code>.tmp-save</code> and <code>IN_MOVED_TO</code> on <code>config.yaml</code>, both carrying cookie 1229097 in repeat 1 (1229098, 1229099 and 1229100 on the three subsequent writes). A watcher that reloads on <code>IN_MODIFY</code> alone will fire on the temp file before the rename completes; a watcher that pairs the cookie knows the rename finished. Measured consequence, not stylistic preference: the same five-event burst arrived on every one of the three <code>dir/replace</code> repeats.</p>
+<h2 id="four-ways-a-reader-talks-itself-out-of-a-dead-watch">Four ways a reader talks itself out of a dead watch</h2>
+<p>The reason this failure survives observability is that four ordinary checks all come back consistent with &ldquo;nothing happened&rdquo;, and three of them are consistent with &ldquo;everything is fine&rdquo;.</p>
+<p><strong>The process is alive.</strong> It is. The watcher&rsquo;s <code>read()</code> is not returning an error; it is blocking on a descriptor with no watches left, which is indistinguishable from a descriptor with watches and no activity. A process check, a <code>ps</code>, a supervisor heartbeat and a listening socket all pass.</p>
+<p><strong>The mtime is new.</strong> It is, because the save succeeded. Recency of the file says nothing about who is subscribed to it.</p>
+<p><strong>The inode number is the same.</strong> This one is the trap. In the <code>unlink_create</code> arms the fixture recorded <em>identical</em> inode numbers before and after every write, constant within each arm: 3224524 → 3224524 across all four writes in repeat 1, and 3224526 and 3224528 in repeats 2 and 3 — while <code>/proc/self/fdinfo</code> reported zero watches after write 1. The allocator handed the same inode number back to the file created moments after the unlink, so a monitor comparing <code>stat().st_ino</code> would report &ldquo;unchanged&rdquo; about a path whose subscription was already gone. Inode-number comparison is therefore necessary but not sufficient; it can only rule a watch <em>out</em>, never in. The <code>replace</code> arms behaved the other way, alternating two numbers on every save — 3224518/3224519 in the <code>file/replace</code> repeat 1 arm — so even the reuse behaviour is mode-dependent on the same filesystem.</p>
+<p><strong>No events means no changes.</strong> This is the inference the whole post is about. Under a dead watch, &ldquo;no events&rdquo; is a fact about the subscription and carries zero information about the file.</p>
+<h2 id="the-error-string-that-points-at-the-wrong-subsystem">The error string that points at the wrong subsystem</h2>
+<p>When a reader does hit an inotify limit, the message sends them somewhere else entirely. In the budget arm the fixture added watches on distinct empty paths until the call failed:</p>
+<ul>
+<li><code>max_user_watches</code> read as 95,876 from <code>/proc/sys/fs/inotify/max_user_watches</code></li>
+<li><code>inotify_add_watch</code> succeeded 95,817 times, then failed after 3.154 s with errno 28, <code>ENOSPC</code>, strerror <code>No space left on device</code></li>
+<li>at that moment <code>df -h</code> on the same directory reported 96G size, 84G used, 13G available, 88% use</li>
+</ul>
+<p><code>ENOSPC</code> is documented in <a href="https://man7.org/linux/man-pages/man2/inotify_add_watch.2.html">inotify_add_watch(2)</a> as &ldquo;The user limit on the total number of inotify watches was reached or the kernel failed to allocate a needed resource.&rdquo; Nothing about it concerns disk space, and a reader who follows the string to <code>df</code> finds 13 GB free and concludes the error is spurious.</p>
+<p>The 59-watch shortfall is the second half of the same lesson: the budget is per real user ID, so the ceiling arrives early and is shared with everything else that user runs. This host was a desktop-class machine where the fixture was the dominant holder; on a busy machine with several editors and node processes open, an agent can be the process that fails while holding very few watches of its own, and the error it gets names no culprit. That attribution here is by subtraction and by the documented per-UID semantics — the other holders were not individually enumerated, so 59 is measured, and <em>which</em> processes held them is not.</p>
+<p>The same page, read together with <a href="https://man7.org/linux/man-pages/man5/proc_sys_fs_inotify.5.html"><code>proc_sys_fs_inotify(5)</code></a>, also says what happens when the queue fills: <code>max_queued_events</code> caps the events queued to one instance, and &ldquo;Events in excess of this limit are dropped, but an <code>IN_Q_OVERFLOW</code> event is always generated.&rdquo;</p>
+<h2 id="two-more-ways-the-kernel-stops-reporting">Two more ways the kernel stops reporting</h2>
+<table>
+	<thead>
+			<tr>
+					<th>arm</th>
+					<th>configured limit</th>
+					<th>what happened</th>
+					<th>what the reader saw</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>watch budget</td>
+					<td><code>max_user_watches</code> 95,876</td>
+					<td>95,817 watches added, then <code>ENOSPC</code></td>
+					<td><code>No space left on device</code>, 13 GB free, 3.233 s</td>
+			</tr>
+			<tr>
+					<td>event queue</td>
+					<td><code>max_queued_events</code> 16,384</td>
+					<td>32,768 files created with no reads in 1.185 s</td>
+					<td>16,384 events retained, one <code>IN_Q_OVERFLOW</code> with <code>wd</code> −1, 24,576 creates never reported</td>
+			</tr>
+	</tbody>
+</table>
+<p>The queue arm is the more dangerous of the two, because it is not silent — it is <em>nearly</em> silent, which is worse: one event among sixteen thousand. Thirty-two thousand files were created inside a watched directory with nothing draining the descriptor. The instance retained exactly 16,384 events — 8,192 <code>IN_CREATE</code> plus 8,192 <code>IN_CLOSE_WRITE</code>, the two events this mask yields per file — and then emitted a single <code>IN_Q_OVERFLOW</code> with <code>wd</code> of −1. Twenty-four thousand five hundred and seventy-six creates, 75% of the burst, were never reported. The events that survived were the earliest files, <code>q000000</code> through <code>q008191</code>.</p>
+<p>So the loss is counted in events, not files: with this mask each file costs two queue slots, and a create-only mask would have covered roughly twice as many files before overflowing. That ratio is a property of the mask, and this arm is a worst case by construction — no reads at all during the burst. Neither limit was manipulated: both were read at their defaults, because the run was non-root, so both arms are observed-at-default rather than driven to a configured edge. <code>max_user_instances</code> was 128 on the same host.</p>
+<h2 id="a-watcher-contract-the-measurements-support">A watcher contract the measurements support</h2>
+<p>Six rules, each tied to something measured above rather than to taste.</p>
+<ol>
+<li><strong>Watch directories, not files.</strong> 12 of 12 directory arms survived all four save modes; the file-path watch survived only the two modes that do not replace the inode. A directory watch is the only shape in this matrix with no failing row.</li>
+<li><strong>Pair <code>IN_MOVED_FROM</code> and <code>IN_MOVED_TO</code> by cookie.</strong> The rename is only complete at the second event; cookie 1229097 is what identifies the pair. Reload on the pair, not on the temp file&rsquo;s <code>IN_MODIFY</code>.</li>
+<li><strong>Re-add on <code>IN_IGNORED</code>, and treat it as an alarm.</strong> If you must watch a file, <code>IN_IGNORED</code> is the kernel telling you the subscription is over. <code>inotify_rm_watch</code> is not the only path to it, and the automatic path needs no permission from you.</li>
+<li><strong>Treat <code>IN_Q_OVERFLOW</code> as data loss, not a lull.</strong> One event, <code>wd</code> −1, 24,576 unreported creates behind it. The correct response is a full re-scan of the watched tree, not a wait.</li>
+<li><strong>Prove liveness with a canary write or an <code>fdinfo</code> read, never with <code>inotify_add_watch</code>.</strong> This one is a bug the fixture itself had: an earlier revision probed liveness by calling <code>inotify_add_watch</code> again, and that call <em>re-registers</em> the watch, silently resurrecting the dead subscription and contaminating writes 2–3 of the affected arms. The contaminated revision is preserved in <code>method.md</code> rather than deleted, because the failure is the point: a liveness probe that repairs the thing it is testing is the most expensive kind of green check. The recorded run uses the read-only <code>/proc/self/fdinfo</code> count instead.</li>
+<li><strong>Compare inode numbers only alongside an independent check.</strong> <code>unlink_create</code> returned the same inode number on both sides of a save that killed the watch. Equality of <code>st_ino</code> cannot establish that a subscription is intact; it can only establish that the name now points somewhere different.</li>
+</ol>
+<h2 id="the-harness-rule-hash-after-writes-never-infer-from-silence">The harness rule: hash after writes, never infer from silence</h2>
+<p>A pipeline like this blog&rsquo;s own has a cheaper option than fixing every watcher: stop treating a silent watch as evidence. After a write phase, hash the tree and compare the digests. That is a positive observation of the bytes on disk, it costs one pass, and it cannot be fooled by an unregistered watch, an inode swap, a queue overflow or a per-UID budget that filled up between the editor starting and the save landing. &ldquo;Unchanged&rdquo; then means &ldquo;the hashes match&rdquo;, which is a claim about the filesystem rather than about a descriptor.</p>
+<p>The same reasoning scales down to a single file: if a downstream step must run only when content actually changed, hash the content. A reloader that reloads on <code>IN_MOVED_TO</code> regardless of content is merely wasteful; a reloader that reloads on nothing because its watch died is wrong, and the two are indistinguishable from the outside.</p>
+<h2 id="what-this-does-not-measure">What this does not measure</h2>
+<p>One filesystem and one kernel: <code>ext4</code> on <code>7.0.0-1020-oracle</code>. <code>overlayfs</code> (the usual container root), NFS, CIFS, 9p and FUSE were not exercised, and rename and watch semantics are exactly the kind of thing a network or union filesystem can change. The claim this article supports is that inode-replacing saves kill a file-path watch on ext4; if your workspace lives on overlayfs, that is a boundary to test, not a fact to inherit.</p>
+<p>Both kernel limits were observed at their defaults, not configured by the fixture, so the <code>ENOSPC</code> and overflow arms describe what a default host does rather than the edge of a tuned one. No third-party watcher was run — <code>inotifywait</code>, <code>fswatch</code> and <code>watchman</code> are absent here — so nothing below should be read as a bug report against a named tool&rsquo;s reloader; what is measured is what the kernel delivers to any inotify-based watcher. And no editor, dev server or indexer was put in the loop: the stale-index and yesterday&rsquo;s-content consequences follow from the measured absence of events, not from an end-to-end run of such a tool.</p>
+<p>For the writer-side mirror of this problem — where the descriptor keeps writing and the bytes go somewhere nobody is looking — see <a href="https://baeseokjae.github.io/posts/agent-log-rotation-open-fd-2026/">Your Agent&rsquo;s Log Vanished at Rotation</a>. For the limit that fails with the wrong errno in a different namespace, <code>EMFILE</code> on the agent&rsquo;s own descriptors rather than <code>ENOSPC</code> on watches, see <a href="https://baeseokjae.github.io/posts/agent-tool-file-descriptor-exhaustion-2026/">Too Many Open Files</a>. Both are adjacent, and neither covers a subscription the kernel removed without telling anyone.</p>
+<p>The fixture, its method and its raw output are published with this article under <code>research/evidence/agent-file-watch-inode-swap-2026/</code>; the derived numbers used above are also collected in <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-file-watch-inode-swap-2026/summary.json"><code>summary.json</code></a>.</p>
+]]></content:encoded></item><item><title>Eleven Answers, One Commit: What a Depth-1 Workspace Hides From Your Agent (2026)</title><link>https://baeseokjae.github.io/posts/agent-workspace-shallow-clone-history-2026/</link><pubDate>Sun, 20 Dec 2026 00:00:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-workspace-shallow-clone-history-2026/</guid><description>One fixture repository, five clone shapes, sixteen history questions: eleven answered with exit 0 and a wrong value, four questions failed loudly across eleven rows, and one loud failure became a clean zero through a pipe. Includes the boundary-commit blame result and a measured repair recipe.</description><content:encoded><![CDATA[<p>Your agent is asked who last touched a line, and runs <code>git blame</code>. It gets exit 0, empty stderr, and a name with a date. In a depth-1 workspace that answer is the truncation point, not the author: every line in the file is attributed to the single commit the workspace actually contains. Nothing in the exit status says so. The agent reports it as a fact.</p>
 <p>This article measures that condition directly. One synthetic repository with twelve commits, one annotated tag and one feature branch was cloned five ways, and the same sixteen history questions were asked in every copy. Each question ran three times. Eleven of the sixteen questions returned exit 0 with a value that differs from the full clone. Four questions returned a hard error — eleven rows in total, because most of them fail in every shallow arm — and piping one of those failing commands into <code>wc -l</code> turned its fatal error into a clean <code>0</code> with exit 0. All 80 rows were stable across repeats on git version 2.43.0.</p>
 <p>The fixture is small on purpose. The point is not the size of the numbers but the shape of the failure: a truncated repository answers with the same exit code and the same output format as a complete one.</p>
 <h2 id="the-fixture-and-the-five-clone-shapes">The fixture and the five clone shapes</h2>
