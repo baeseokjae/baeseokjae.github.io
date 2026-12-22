@@ -1,4 +1,287 @@
-<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>RockB</title><link>https://baeseokjae.github.io/</link><description>Recent content on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Mon, 21 Dec 2026 12:30:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/index.xml" rel="self" type="application/rss+xml"/><item><title>One Killed Git Command and Every Later Commit Fails: The Lock File Your Agent Left Behind</title><link>https://baeseokjae.github.io/posts/agent-git-index-lock-after-kill-2026/</link><pubDate>Mon, 21 Dec 2026 02:15:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-git-index-lock-after-kill-2026/</guid><description>A harness timeout kills a git write, and from then on every write in that workspace fails with &amp;#39;Unable to create index.lock: File exists&amp;#39; while status and log still work. Measured kill matrix, the per-worktree lock path, what the usual probes do and do not show, and a probe-before-delete recovery script.</description><content:encoded><![CDATA[<p>A coding harness gives a git command a time limit. The limit expires, the process is killed, and the harness records a timeout and moves on. Some minutes later the agent tries to commit and gets this:</p>
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>RockB</title><link>https://baeseokjae.github.io/</link><description>Recent content on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Mon, 21 Dec 2026 13:56:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/index.xml" rel="self" type="application/rss+xml"/><item><title>The Gate Said Clean: Six git Checks That Cannot See What Your Agent Wrote (2026)</title><link>https://baeseokjae.github.io/posts/agent-commit-gate-blind-spots-2026/</link><pubDate>Mon, 21 Dec 2026 13:36:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-commit-gate-blind-spots-2026/</guid><description>A six-state fixture on one Linux host with git 2.43.0: git status --porcelain reported four states and nothing at all for two ignored writes, git diff --quiet exited 0 for an untracked, a staged and both ignored files, and a task that wrote an ignored log plus a tracked edit produced a commit with the log missing while the post-commit diff check still exited 0. A two-assertion gate matched the real commit contents in 18 of 18 cells.</description><content:encoded><![CDATA[<p>An agent finishes a task. The harness runs one command to decide whether anything happened — <code>git diff --quiet</code>, or <code>git status --porcelain | wc -l</code>, or <code>git diff --stat</code> — and the command exits 0. On this fixture that exit code was returned for a file the agent had written and never staged, for a file it had staged, and for two files that were sitting in an ignored directory with the bytes on disk.</p>
+<p>This is not the wrong-directory failure measured in <a href="https://baeseokjae.github.io/posts/agent-shell-cwd-state-leak-2026/">agent-shell-cwd-state-leak-2026</a>: that gate inspected a different directory than the one it thought it was in, while this one runs at the repository root it was handed. Nor is it the noisy-diff failure in <a href="https://baeseokjae.github.io/posts/agent-write-newline-normalization-2026/">agent-write-newline-normalization-2026</a>, where the bytes changed more than the intent; here the diff is empty because the write never entered git&rsquo;s view at all. A healthy, writable, up-to-date repository plus a gate in the right place is still not enough when the gate asks a narrower question than &ldquo;did the artifact enter the commit&rdquo;.</p>
+<p>The direct answer from the measurement: no single one of the six checks a harness commonly runs distinguished all six file states. The best of them, <code>git status --porcelain</code>, covered four of six and was completely silent for both states where the written path was matched by an ignore rule. <code>git diff --quiet</code> reported &ldquo;no changes&rdquo; for four of six, including a staged file that was waiting to be committed.</p>
+<h2 id="the-fixture-one-base-commit-six-file-states">The fixture: one base commit, six file states</h2>
+<p>Six repositories were built, one per state, each from a single base commit that contains <code>tracked.txt</code>, <code>src/keep.py</code> and a committed <code>.gitignore</code> holding two lines: <code>logs/</code> and <code>!logs/keep.json</code>. The base commit is the only commit in each repository; nothing is cloned, nothing touches the network.</p>
+<table>
+	<thead>
+			<tr>
+					<th>State</th>
+					<th>What the agent did</th>
+					<th>Path</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>S1</td>
+					<td>created a new file, left it untracked</td>
+					<td><code>new_untracked.txt</code></td>
+			</tr>
+			<tr>
+					<td>S2</td>
+					<td>created a new file and staged it</td>
+					<td><code>new_staged.txt</code></td>
+			</tr>
+			<tr>
+					<td>S3</td>
+					<td>appended a line to a tracked file</td>
+					<td><code>tracked.txt</code></td>
+			</tr>
+			<tr>
+					<td>S4</td>
+					<td>deleted a tracked file</td>
+					<td><code>src/keep.py</code></td>
+			</tr>
+			<tr>
+					<td>S5</td>
+					<td>wrote into a directory matched by <code>logs/</code></td>
+					<td><code>logs/run.log</code></td>
+			</tr>
+			<tr>
+					<td>S6</td>
+					<td>wrote into the same directory under <code>!logs/keep.json</code></td>
+					<td><code>logs/keep.json</code></td>
+			</tr>
+	</tbody>
+</table>
+<p>Each state was measured against six checks, and the whole grid ran three times: 6 states × 6 checks × 3 arms, 108 recorded cells. The three arms agreed on every cell — 36 state/check pairs, one distinct result each. The host reported <code>git version 2.43.0</code>, Linux 7.0.0-1020-oracle on aarch64, and a filesystem family that <code>stat -f -c %T</code> labels <code>ext2/ext3</code> (the ext family report for the host volume, which mounts as ext4).</p>
+<p>One setup detail matters and cost the first pass its result: if the ignore file itself is untracked, <code>git status --porcelain</code> prints <code>?? .gitignore</code> and <code>git ls-files -o --exclude-standard</code> prints <code>.gitignore</code>, so a gate that is blind to the artifact still shows a line and looks like it saw something. The earlier run that left <code>.gitignore</code> untracked is in the recorded matrix; the table below uses the run where the ignore file is committed at the base, as it would be in a repository an agent inherits.</p>
+<h2 id="matrix-a-what-each-check-sees">Matrix A: what each check sees</h2>
+<p>Line counts are stdout lines; the exit code follows. Every cell that shows 0 lines printed zero bytes on stdout.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Check</th>
+					<th>S1 untracked</th>
+					<th>S2 staged</th>
+					<th>S3 modified</th>
+					<th>S4 deleted</th>
+					<th>S5 ignored</th>
+					<th>S6 negated</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>git status --porcelain</code></td>
+					<td>1 line, rc 0</td>
+					<td>1, rc 0</td>
+					<td>1, rc 0</td>
+					<td>1, rc 0</td>
+					<td>0, rc 0</td>
+					<td>0, rc 0</td>
+			</tr>
+			<tr>
+					<td><code>git status --porcelain -uno</code></td>
+					<td>0, rc 0</td>
+					<td>1, rc 0</td>
+					<td>1, rc 0</td>
+					<td>1, rc 0</td>
+					<td>0, rc 0</td>
+					<td>0, rc 0</td>
+			</tr>
+			<tr>
+					<td><code>git diff --stat</code></td>
+					<td>0, rc 0</td>
+					<td>0, rc 0</td>
+					<td>2, rc 0</td>
+					<td>2, rc 0</td>
+					<td>0, rc 0</td>
+					<td>0, rc 0</td>
+			</tr>
+			<tr>
+					<td><code>git diff --stat HEAD</code></td>
+					<td>0, rc 0</td>
+					<td>2, rc 0</td>
+					<td>2, rc 0</td>
+					<td>2, rc 0</td>
+					<td>0, rc 0</td>
+					<td>0, rc 0</td>
+			</tr>
+			<tr>
+					<td><code>git diff --quiet</code></td>
+					<td>0, rc 0</td>
+					<td>0, rc 0</td>
+					<td>0, rc 1</td>
+					<td>0, rc 1</td>
+					<td>0, rc 0</td>
+					<td>0, rc 0</td>
+			</tr>
+			<tr>
+					<td><code>git ls-files -o --exclude-standard</code></td>
+					<td>1, rc 0</td>
+					<td>0, rc 0</td>
+					<td>0, rc 0</td>
+					<td>0, rc 0</td>
+					<td>0, rc 0</td>
+					<td>0, rc 0</td>
+			</tr>
+	</tbody>
+</table>
+<p>The non-empty output is short enough to quote whole. <code>git status --porcelain</code> returned <code>?? new_untracked.txt</code> for S1, <code>A  new_staged.txt</code> for S2, <code>M tracked.txt</code> for S3 and <code>D src/keep.py</code> for S4. <code>git diff --stat</code> returned <code>tracked.txt | 1 +</code> followed by <code>1 file changed, 1 insertion(+)</code> for S3, and <code>src/keep.py | 1 -</code> followed by <code>1 file changed, 1 deletion(-)</code> for S4, which is why a single-file state counts as two lines. <code>git ls-files -o --exclude-standard</code> returned <code>new_untracked.txt</code> for S1 and nothing for the other five.</p>
+<p>Coverage, counting a state as covered when a check produced output or, for <code>--quiet</code>, a non-zero exit:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Check</th>
+					<th>States covered</th>
+					<th>What it missed</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>git status --porcelain</code></td>
+					<td>4/6</td>
+					<td>both ignored states</td>
+			</tr>
+			<tr>
+					<td><code>git status --porcelain -uno</code></td>
+					<td>3/6</td>
+					<td>untracked and both ignored</td>
+			</tr>
+			<tr>
+					<td><code>git diff --stat</code></td>
+					<td>2/6</td>
+					<td>untracked, staged, both ignored</td>
+			</tr>
+			<tr>
+					<td><code>git diff --stat HEAD</code></td>
+					<td>3/6</td>
+					<td>untracked and both ignored</td>
+			</tr>
+			<tr>
+					<td><code>git diff --quiet</code></td>
+					<td>2/6</td>
+					<td>untracked, staged, both ignored</td>
+			</tr>
+			<tr>
+					<td><code>git ls-files -o --exclude-standard</code></td>
+					<td>1/6</td>
+					<td>staged, modified, deleted, both ignored</td>
+			</tr>
+	</tbody>
+</table>
+<p>The two cells that matter most are S5 and S6, where every one of the six checks was silent with exit 0. A file existed at <code>logs/run.log</code> and at <code>logs/keep.json</code> — both appear in the commit run&rsquo;s recorded on-disk file list — and no check in the table mentions either.</p>
+<h2 id="why-staging-state-and-ignore-rules-decide-visibility">Why staging state and ignore rules decide visibility</h2>
+<p>The staging result is the index-versus-working-tree split, visible in one row. For S2, a new file that was staged and never committed leaves <code>git diff --stat</code> empty and <code>git diff --stat HEAD</code> with two lines, because the default <code>git diff</code> compares the working tree to the index while the <code>&lt;commit&gt;</code> form compares it to that commit (<a href="https://git-scm.com/docs/git-diff">git-diff</a>). A harness that reads <code>git diff</code> as &ldquo;did the agent do anything&rdquo; therefore gets zero for a file that is one <code>git commit</code> away from the branch.</p>
+<p>The ignore result is a design decision stated in the status manual: <code>git status</code> lists &ldquo;paths that have differences between the working tree and the index file, and paths in the working tree that are not tracked by Git (and are not ignored by gitignore)&rdquo;, and <code>-uno</code> is documented as &ldquo;Show no untracked files&rdquo; (<a href="https://git-scm.com/docs/git-status">git-status</a>). The parenthetical is the blind spot. A path matched by an ignore rule is not reported as untracked, because git has been told it is not a candidate for tracking — and the gate that asks <code>git status</code> has no way to tell that decision from an empty directory.</p>
+<p><code>git ls-files -o --exclude-standard</code> is the check most likely to be mistaken for the answer, and it covered one state. <code>--exclude-standard</code> applies exactly the rules the gate is trying to see through (<a href="https://git-scm.com/docs/git-ls-files">git-ls-files</a>), so the ignored path is filtered out by the same flag that makes the listing short enough to be a gate. Dropping the flag would list every build artifact in the tree; that variant was not measured and is not recommended here.</p>
+<h2 id="what-a-clean-gate-actually-commits">What a clean gate actually commits</h2>
+<p>The six-state grid is deliberately one change per repository, which hides something: with only an ignored write in an otherwise clean tree, <code>git add -A</code> adds nothing, and the commit step exits 1 with <code>On branch main</code> and <code>nothing to commit, working tree clean</code>. A harness that checks the commit&rsquo;s exit code catches that case. In all three arms it recorded exactly one missing file, <code>logs/run.log</code> for S5 and <code>logs/keep.json</code> for S6, and the check a harness would run afterwards, <code>git diff --quiet HEAD</code>, returned 0 in all 18 cells.</p>
+<p>Real tasks rarely change only one file, so the same measurement was repeated with a compound state: the agent wrote the ignored <code>logs/run.log</code> and appended a line to the tracked <code>tracked.txt</code>, then the harness ran <code>git add -A</code> and <code>git commit -m x</code>. In all three arms the commit returned 0, <code>HEAD</code> listed <code>.gitignore</code>, <code>src/keep.py</code> and <code>tracked.txt</code>, and <code>logs/run.log</code> was not in it. <code>git diff --quiet HEAD</code> returned 0 afterwards, because the working tree matched the commit that had just been made. <code>git status --porcelain</code> printed one line, <code>M tracked.txt</code>.</p>
+<p>That is the case worth designing against. The repository is in a normal state, the commit is real, the tree is clean, the only status line refers to a file that did land, and the artifact is absent from the branch. A harness reading the status line count sees one change; a harness reading <code>test -z &quot;$(git status --porcelain)&quot;</code> sees a failure after the commit and a success before it; a harness reading <code>git diff --quiet</code> sees nothing in either case. The agent&rsquo;s summary says the log was written, and it was — on disk, in a directory git was configured to ignore. The next run starts from a commit that does not contain it, and the deployment that copies the branch does not either.</p>
+<h2 id="where-the-rule-came-from">Where the rule came from</h2>
+<p>An ignore rule can arrive from a file the agent never opened. <code>git check-ignore -v</code> names the supplying file, line and pattern, and the re-run that isolated the three locations recorded:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Rule location</th>
+					<th><code>git check-ignore -v logs/run.log</code></th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>repository <code>.gitignore</code></td>
+					<td><code>.gitignore:1:logs/</code></td>
+			</tr>
+			<tr>
+					<td><code>.git/info/exclude</code></td>
+					<td><code>.git/info/exclude:7:logs/</code></td>
+			</tr>
+			<tr>
+					<td><code>core.excludesFile</code></td>
+					<td><code>/tmp/.../gate/r3_gx:1:logs/</code></td>
+			</tr>
+	</tbody>
+</table>
+<p>The third location is a file outside the repository, set with <code>git config core.excludesFile &lt;path&gt;</code> inside the fixture repository; no user or global configuration was rewritten, and the path is abbreviated in the table while the record holds the full scratch path. The command&rsquo;s own manual describes it as checking &ldquo;whether the file is excluded by .gitignore (or other input files to the exclude mechanism)&rdquo; (<a href="https://git-scm.com/docs/git-check-ignore">git-check-ignore</a>), which is the point: the gate can ask git where the rule came from, but it cannot enumerate the rules it never asked about.</p>
+<p>The first provenance pass is worth recording because it failed in an instructive way. It added <code>logs/</code> to <code>.git/info/exclude</code> and to a <code>core.excludesFile</code> path while the repository&rsquo;s <code>.gitignore</code> still carried the same line, and <code>git check-ignore -v</code> answered <code>.gitignore:1:logs/</code> in all three cases. The leftover rule in the higher-precedence file made every location look like the repository file. That pass is in the recorded matrix and is not used for the table above; the table is the re-run that removed the earlier rule first.</p>
+<p>The negation is the other half of the story. With <code>logs/</code> and <code>!logs/keep.json</code> both in the committed <code>.gitignore</code>, <code>git check-ignore -v logs/keep.json</code> printed <code>.gitignore:1:logs/</code> — the parent rule, not the <code>!</code> line — and <code>--no-index</code> gave the same answer; <code>git status --porcelain logs/keep.json</code> and <code>git ls-files -o --exclude-standard</code> both printed nothing. The manual states the reason directly: &ldquo;It is not possible to re-include a file if a parent directory of that file is excluded&rdquo; (<a href="https://git-scm.com/docs/gitignore">gitignore</a>). The negation cannot rescue the path, and the gate cannot see the difference between a rule that excludes a file and a rule that excludes its directory.</p>
+<h2 id="the-gate-that-matched-the-commit-in-18-of-18-cells">The gate that matched the commit in 18 of 18 cells</h2>
+<p>Two assertions replace the single check. Both run after the agent&rsquo;s own <code>git add -A</code> and commit, from the repository root the agent was given, and both read <code>HEAD</code> rather than the working tree.</p>
+<ol>
+<li>The artifact is in the commit. <code>git ls-tree -r --name-only HEAD</code> contains the path the agent claims to have written. For a reported deletion the assertion inverts: the path is absent from <code>HEAD</code> and present in the base commit.</li>
+<li>The commit is real. <code>git diff --quiet &lt;base&gt; HEAD</code> exits 1, meaning the commit differs from the base commit.</li>
+</ol>
+<p>Run over the same six states and three arms, with the deletion variant applied to S4, the pair agreed with the actual commit contents in 18 of 18 cells:</p>
+<table>
+	<thead>
+			<tr>
+					<th>State</th>
+					<th>Path in <code>HEAD</code> after commit</th>
+					<th>Assertion 1</th>
+					<th>Assertion 2</th>
+					<th>Gate</th>
+					<th>Correct verdict</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>S1 untracked</td>
+					<td>yes</td>
+					<td>pass</td>
+					<td>pass (rc 1)</td>
+					<td>pass</td>
+					<td>pass</td>
+			</tr>
+			<tr>
+					<td>S2 staged</td>
+					<td>yes</td>
+					<td>pass</td>
+					<td>pass (rc 1)</td>
+					<td>pass</td>
+					<td>pass</td>
+			</tr>
+			<tr>
+					<td>S3 modified</td>
+					<td>yes (changed)</td>
+					<td>pass</td>
+					<td>pass (rc 1)</td>
+					<td>pass</td>
+					<td>pass</td>
+			</tr>
+			<tr>
+					<td>S4 deleted</td>
+					<td>no, absent as intended</td>
+					<td>pass (inverted)</td>
+					<td>pass (rc 1)</td>
+					<td>pass</td>
+					<td>pass</td>
+			</tr>
+			<tr>
+					<td>S5 ignored</td>
+					<td>no</td>
+					<td>fail</td>
+					<td>fail (rc 0)</td>
+					<td>fail</td>
+					<td>fail</td>
+			</tr>
+			<tr>
+					<td>S6 negated</td>
+					<td>no</td>
+					<td>fail</td>
+					<td>fail (rc 0)</td>
+					<td>fail</td>
+					<td>fail</td>
+			</tr>
+	</tbody>
+</table>
+<p>The index-based form of assertion 1 is a trap of its own: <code>git ls-files --error-unmatch &lt;path&gt;</code>, the probe recorded in the rule-provenance run and the command used in the deletion case below, reads the index, and the index is not the commit. A run whose commit failed can still have the artifact staged, so that probe exits 0 while <code>HEAD</code> does not contain the path; the <code>git ls-tree -r --name-only HEAD</code> form in the rule above avoids it by reading the commit. Assertion 2 alone is the same trap in a different form: the six-state pre-commit probe ran <code>git diff --quiet HEAD</code> before the commit and got rc 1 for S1 through S4 and 0 for S5 and S6, while the same check after the commit returned 0 in all 18 cells of the single-state commit run, because a successful commit makes the working tree match <code>HEAD</code> even when the artifact is absent. The verdict of a working-tree check therefore depends on when it runs, which is why the pair above compares <code>HEAD</code> to the base commit instead.</p>
+<p>The deletion cell is the one that needs saying out loud, because the obvious form of assertion 1 is wrong there. <code>git ls-files --error-unmatch src/keep.py</code> exits 1 after a correct deletion, so a blanket &ldquo;the path must be tracked&rdquo; rule turns a correct outcome red. The measured pair with the inversion is green for S4; the unmodified pair recorded in the same run was red for S4, which is why the deletion branch is written into the rule rather than left to the reader.</p>
+<h2 id="five-decisions-for-a-harness-author">Five decisions for a harness author</h2>
+<p>These are decisions, not commands to paste, and each one changes a verdict in the matrix.</p>
+<ol>
+<li>Which directory does the gate run in? It must be the repository root handed to the agent, and it must be recorded in the result. A gate that runs elsewhere and a gate that asks the wrong question are additive failures; fixing one does not detect the other (<a href="https://baeseokjae.github.io/posts/agent-shell-cwd-state-leak-2026/">agent-shell-cwd-state-leak-2026</a>).</li>
+<li>Does the gate name the path it expects, or ask whether anything changed? &ldquo;Anything changed&rdquo; is answered by a status line for a tracked edit in the same tree, even when the artifact is missing.</li>
+<li>Does it read <code>HEAD</code> or the working tree? Compare the commit to the base commit; a working-tree comparison returns clean as soon as the commit succeeds.</li>
+<li>Does it handle a deliberate deletion as absence, and distinguish that from a write that never landed?</li>
+<li>When it fails, does it say which rule swallowed the path? <code>git check-ignore -v &lt;path&gt;</code> answers that in one line and turns &ldquo;nothing changed&rdquo; into a file, a line number and a pattern.</li>
+</ol>
+<h2 id="what-this-does-not-show">What this does not show</h2>
+<p>Six checks, six states, one host, one git version, one fixture per state. The claim is about these six checks, not about git as a whole: <code>git status --ignored</code>, <code>git add --dry-run</code> and <code>git check-ignore --stdin</code> were deliberately outside the matrix, and their absence is not evidence that no single command could work. The compound state uses one tracked edit and one ignored write; other mixtures were not measured. The ignore-rule provenance covers three locations and one path; rules from a parent directory above the repository were not exercised. The filesystem label is what <code>stat -f -c %T</code> reported for the fixture directory, not a claim about the host&rsquo;s mount options.</p>
+<p>Even a green gate proves only that the artifact is in the commit, not that it is correct. A file that landed with its bytes rewritten is still in the commit, which is the failure measured in <a href="https://baeseokjae.github.io/posts/agent-write-newline-normalization-2026/">agent-write-newline-normalization-2026</a>; a history that cannot answer what the commit contains is a third question (<a href="https://baeseokjae.github.io/posts/agent-workspace-shallow-clone-history-2026/">agent-workspace-shallow-clone-history-2026</a>); and a side effect that is not a file at all needs its own check rather than a diff (<a href="https://baeseokjae.github.io/posts/agent-tool-retry-duplicate-side-effects-2026/">agent-tool-retry-duplicate-side-effects-2026</a>).</p>
+<h2 id="files-and-related-reading">Files and related reading</h2>
+<p>The fixture script, the six-check grid, the rule-provenance re-run, the two-assertion verification and the compound-state run are in this article&rsquo;s evidence directory: <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-commit-gate-blind-spots-2026/method.py">method.py</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-commit-gate-blind-spots-2026/method-b2.py">method-b2.py</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-commit-gate-blind-spots-2026/matrixABC-git2.43.0.json">matrixABC-git2.43.0.json</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-commit-gate-blind-spots-2026/matrixA-arms1-3.json">matrixA-arms1-3.json</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-commit-gate-blind-spots-2026/matrixB2-ruleprovenance.json">matrixB2-ruleprovenance.json</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-commit-gate-blind-spots-2026/gate-verification.json">gate-verification.json</a> and <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-commit-gate-blind-spots-2026/compound-commit.json">compound-commit.json</a>. Both method scripts build their fixtures from scratch in a scratch directory and were run with git 2.43.0; nothing in them needs network access.</p>
+]]></content:encoded></item><item><title>One Killed Git Command and Every Later Commit Fails: The Lock File Your Agent Left Behind</title><link>https://baeseokjae.github.io/posts/agent-git-index-lock-after-kill-2026/</link><pubDate>Mon, 21 Dec 2026 02:15:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-git-index-lock-after-kill-2026/</guid><description>A harness timeout kills a git write, and from then on every write in that workspace fails with &amp;#39;Unable to create index.lock: File exists&amp;#39; while status and log still work. Measured kill matrix, the per-worktree lock path, what the usual probes do and do not show, and a probe-before-delete recovery script.</description><content:encoded><![CDATA[<p>A coding harness gives a git command a time limit. The limit expires, the process is killed, and the harness records a timeout and moves on. Some minutes later the agent tries to commit and gets this:</p>
 <pre tabindex="0"><code>fatal: Unable to create &#39;/work/repo/.git/index.lock&#39;: File exists.
 
 Another git process seems to be running in this repository, e.g.
