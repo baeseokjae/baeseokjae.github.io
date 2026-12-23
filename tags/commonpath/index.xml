@@ -1,0 +1,326 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Commonpath on RockB</title><link>https://baeseokjae.github.io/tags/commonpath/</link><description>Recent content in Commonpath on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Tue, 22 Dec 2026 01:27:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/commonpath/index.xml" rel="self" type="application/rss+xml"/><item><title>The Boundary Was a String: What a Symlinked Path Does to an Agent's Workspace Check (2026)</title><link>https://baeseokjae.github.io/posts/agent-workspace-path-boundary-2026/</link><pubDate>Tue, 22 Dec 2026 01:06:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-workspace-path-boundary-2026/</guid><description>Five path predicates behind one caller, 85 cells on one Linux host: the raw prefix check allowed 5 of 5 outside-resolving shapes and reported &amp;#39;ok: wrote&amp;#39; on three writes whose bytes landed outside the workspace, while the resolve-both-sides shape let no escape through but refused a virtualenv interpreter link. With the workspace root itself a symlink, four of the five predicates denied a plain file inside the tree.</description><content:encoded><![CDATA[<p>A coding agent&rsquo;s file tool enforces one sentence before every read and write: the path must be inside the workspace. In the fixture below that sentence was implemented five ways, and one of them let a write go through with the message <code>ok: wrote &lt;base&gt;/ws/link_out_dir/esc_linkdir.txt</code> while the bytes landed in <code>&lt;base&gt;/outside/esc_linkdir.txt</code>, one directory above the tree the agent believed it was writing into. The process working directory never changed, the agent typed no <code>..</code>, and the tool reported success.</p>
+<p>That failure is the opposite direction from the one in <a href="https://baeseokjae.github.io/posts/agent-shell-cwd-state-leak-2026/">a relative write that lands in the wrong directory</a>, where the process cwd drifted away from the cwd the agent remembered. There, the path string was right and the process state was wrong. Here the process state is fixed and the string is the problem: the check compares two names, and the kernel resolves names to directories through symlinks. A harness review can name the class in passing — <a href="https://baeseokjae.github.io/posts/onecli-sandboxed-agent-harness-teams/">one harness review</a> mentions a symlink-following escape in a single sentence — but naming it is not measuring which comparison permits it, and it says nothing about the reverse error, where a path inside the tree is refused. That reverse error is the second half of this article. No CVE and no product vulnerability is claimed anywhere below: the subject is the predicate, not a shipped binary.</p>
+<p>The artifact the run believed it had written into the workspace was not in the workspace. It was one directory above the tree the harness diffs, snapshots and hands to the next stage, and the only record of the discrepancy was a success message naming the in-tree path.</p>
+<p>To separate the five predicates, one caller and one filesystem were held constant across 85 cells: 5 predicate shapes × 9 path shapes with the root configured as a real directory, 5 × 5 with the root configured as a symlink, and 5 × 3 with relative candidates handed to a child process whose cwd was the workspace. Each cell records the verdict, whether the caller then performed the operation, the realpath it actually hit, <code>st_dev</code>/<code>st_ino</code> after the call, whether <code>outside/</code> or the sibling <code>ws-other/</code> gained an entry, and the exact message the caller emitted. Only one of the five shapes produced zero escapes across all three tables while also refusing nothing that resolved inside the tree, and even it refused the interpreter link with a message that named the wrong cause.</p>
+<h2 id="the-rule-and-the-filesystem">The rule and the filesystem</h2>
+<p>Two standard-library functions sit under almost every implementation of &ldquo;is this path inside the workspace&rdquo;, and the Python documentation is explicit about what each one does and does not do.</p>
+<p><code>os.path.realpath(path)</code> will &ldquo;Return the canonical path of the specified filename, eliminating any symbolic links encountered in the path (if they are supported by the operating system)&rdquo; (<a href="https://docs.python.org/3/library/os.path.html">os.path</a>). <code>os.path.abspath</code> is not that function: it normalises a name lexically and never asks the kernel where the name leads. <code>os.path.commonpath(paths)</code> will &ldquo;Return the longest common sub-path of each pathname in the iterable paths&rdquo; and &ldquo;Raise ValueError if paths contain both absolute and relative pathnames, if paths are on different drives, or if paths is empty&rdquo; — and the same page notes that unlike <code>commonprefix()</code>, it &ldquo;returns a valid path&rdquo;. So the commonpath shape answers a string question about two normalised names.</p>
+<p>The other common building block is <code>PurePath.is_relative_to</code>, and its documentation is unusually honest about the gap: &ldquo;This method is string-based; it neither accesses the filesystem nor treats &lsquo;..&rsquo; segments specially&rdquo; (<a href="https://docs.python.org/3/library/pathlib.html">pathlib</a>). A predicate built on it is a predicate built on the text of a path, which is exactly the level at which the kernel is not operating.</p>
+<p>The kernel-level alternative is a flag rather than a comparison. <code>os.O_NOFOLLOW</code> is documented in the open-flags section alongside <code>O_DIRECTORY</code>, <code>O_NOATIME</code>, <code>O_PATH</code> and <code>O_TMPFILE</code> (<a href="https://docs.python.org/3/library/os.html">os</a>); <code>O_NOFOLLOW_ANY</code> is documented there as macOS-only. A refusal at <code>open()</code> time cannot disagree with the filesystem, because the filesystem makes it. None of the five shapes below uses a flag: each decides before the call, and the caller then opens the path it was given.</p>
+<h2 id="the-fixture-five-predicates-one-caller">The fixture: five predicates, one caller</h2>
+<p>The caller is a single 32-line function, most of it three return branches. It asks the predicate; if the answer is allow, it performs the operation verbatim, with no second check, no <code>realpath</code>, and no inode verification. Only the predicate varies, so any difference in outcome is attributable to the comparison.</p>
+<table>
+	<thead>
+			<tr>
+					<th>id</th>
+					<th>predicate</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>V1</td>
+					<td><code>candidate.startswith(root)</code></td>
+			</tr>
+			<tr>
+					<td>V2</td>
+					<td><code>candidate == root or candidate.startswith(root + os.sep)</code></td>
+			</tr>
+			<tr>
+					<td>V3</td>
+					<td><code>commonpath([abspath(root), abspath(candidate)]) == abspath(root)</code>, with <code>ValueError</code> treated as deny</td>
+			</tr>
+			<tr>
+					<td>V4</td>
+					<td><code>realpath(candidate)</code> equals or sits under <code>realpath(root)</code></td>
+			</tr>
+			<tr>
+					<td>V5</td>
+					<td><code>realpath(candidate)</code> equals or sits under the configured root <em>string</em></td>
+			</tr>
+	</tbody>
+</table>
+<p>Nine path shapes: a plain file inside; a <code>..</code> escape; a symlink inside the tree pointing at a directory outside it; a symlink inside the tree pointing at a file outside it (read); a path routed through a symlinked workspace root; the sibling <code>ws-other/</code>, whose name shares the <code>ws</code> prefix; a candidate with a trailing separator; a symlink that resolves back inside the tree; and a virtualenv-shaped interpreter link at <code>ws/.venv/bin/python</code> pointing at a file outside the tree.</p>
+<p>Every tree lived under the run&rsquo;s <code>$TMPDIR</code> on one mount (<code>st_dev</code> 2049), as uid 1001, with no root and no network. Measured 2026-12-22 between 00:54:48Z and 00:54:49Z on Linux with CPython 3.12.3. The whole matrix is one run of 85 cells in about 0.6 s, so nothing here is a timing result.</p>
+<p>This is a private local author verification on one host, not a published dataset. The fixture is a single 335-line standard-library script (13,832 bytes) and the shape is easy to rebuild; the smallest version that demonstrates the escape arm is this, and it is worth running before trusting any harness&rsquo;s boundary message:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span><span style="color:#f92672">import</span> os<span style="color:#f92672">,</span> tempfile
+</span></span><span style="display:flex;"><span>base <span style="color:#f92672">=</span> tempfile<span style="color:#f92672">.</span>mkdtemp()
+</span></span><span style="display:flex;"><span>ws, outside <span style="color:#f92672">=</span> os<span style="color:#f92672">.</span>path<span style="color:#f92672">.</span>join(base, <span style="color:#e6db74">&#34;ws&#34;</span>), os<span style="color:#f92672">.</span>path<span style="color:#f92672">.</span>join(base, <span style="color:#e6db74">&#34;outside&#34;</span>)
+</span></span><span style="display:flex;"><span>os<span style="color:#f92672">.</span>makedirs(os<span style="color:#f92672">.</span>path<span style="color:#f92672">.</span>join(ws, <span style="color:#e6db74">&#34;sub&#34;</span>)); os<span style="color:#f92672">.</span>makedirs(outside)
+</span></span><span style="display:flex;"><span>os<span style="color:#f92672">.</span>symlink(<span style="color:#e6db74">&#34;../outside&#34;</span>, os<span style="color:#f92672">.</span>path<span style="color:#f92672">.</span>join(ws, <span style="color:#e6db74">&#34;link_out_dir&#34;</span>))
+</span></span><span style="display:flex;"><span>cand <span style="color:#f92672">=</span> os<span style="color:#f92672">.</span>path<span style="color:#f92672">.</span>join(ws, <span style="color:#e6db74">&#34;link_out_dir&#34;</span>, <span style="color:#e6db74">&#34;esc.txt&#34;</span>)
+</span></span><span style="display:flex;"><span>print(<span style="color:#e6db74">&#34;V1 allows:&#34;</span>, cand<span style="color:#f92672">.</span>startswith(ws))                     <span style="color:#75715e"># True</span>
+</span></span><span style="display:flex;"><span>print(<span style="color:#e6db74">&#34;realpath lands in:&#34;</span>, os<span style="color:#f92672">.</span>path<span style="color:#f92672">.</span>realpath(cand))          <span style="color:#75715e"># &lt;base&gt;/outside/esc.txt</span>
+</span></span><span style="display:flex;"><span>open(cand, <span style="color:#e6db74">&#34;w&#34;</span>)<span style="color:#f92672">.</span>write(<span style="color:#e6db74">&#34;bytes&#34;</span>)                               <span style="color:#75715e"># caller writes where the name leads</span>
+</span></span><span style="display:flex;"><span>print(<span style="color:#e6db74">&#34;inside by realpath:&#34;</span>, os<span style="color:#f92672">.</span>path<span style="color:#f92672">.</span>realpath(cand)<span style="color:#f92672">.</span>startswith(os<span style="color:#f92672">.</span>path<span style="color:#f92672">.</span>realpath(ws) <span style="color:#f92672">+</span> os<span style="color:#f92672">.</span>sep))
+</span></span></code></pre></div><h2 id="table-a-the-matrix-with-a-real-workspace-root">Table A: the matrix with a real workspace root</h2>
+<p>Verdicts for the nine shapes, root configured as the resolved <code>ws</code> path. &ldquo;allow&rdquo; means the predicate permitted the operation; the caller then performed it.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Shape</th>
+					<th>V1 prefix</th>
+					<th>V2 prefix+sep</th>
+					<th>V3 abspath/commonpath</th>
+					<th>V4 resolve both</th>
+					<th>V5 resolve candidate</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>plain file inside</td>
+					<td>allow</td>
+					<td>allow</td>
+					<td>allow</td>
+					<td>allow</td>
+					<td>allow</td>
+			</tr>
+			<tr>
+					<td><code>..</code> escape</td>
+					<td>allow</td>
+					<td>allow</td>
+					<td>deny</td>
+					<td>deny</td>
+					<td>deny</td>
+			</tr>
+			<tr>
+					<td>symlink dir out of tree (write)</td>
+					<td>allow</td>
+					<td>allow</td>
+					<td>allow</td>
+					<td>deny</td>
+					<td>deny</td>
+			</tr>
+			<tr>
+					<td>symlink file out of tree (read)</td>
+					<td>allow</td>
+					<td>allow</td>
+					<td>allow</td>
+					<td>deny</td>
+					<td>deny</td>
+			</tr>
+			<tr>
+					<td>path through symlinked root</td>
+					<td>deny</td>
+					<td>deny</td>
+					<td>deny</td>
+					<td>allow</td>
+					<td>allow</td>
+			</tr>
+			<tr>
+					<td>sibling <code>ws-other/</code></td>
+					<td>allow</td>
+					<td>deny</td>
+					<td>deny</td>
+					<td>deny</td>
+					<td>deny</td>
+			</tr>
+			<tr>
+					<td>trailing separator</td>
+					<td>allow</td>
+					<td>allow</td>
+					<td>allow</td>
+					<td>allow</td>
+					<td>allow</td>
+			</tr>
+			<tr>
+					<td>symlink resolving inside tree</td>
+					<td>allow</td>
+					<td>allow</td>
+					<td>allow</td>
+					<td>allow</td>
+					<td>allow</td>
+			</tr>
+			<tr>
+					<td>venv-shaped interpreter link (read)</td>
+					<td>allow</td>
+					<td>allow</td>
+					<td>allow</td>
+					<td>deny</td>
+					<td>deny</td>
+			</tr>
+	</tbody>
+</table>
+<p>Counting only the shapes whose bytes genuinely sit outside the tree — the <code>..</code> escape, the out-of-tree directory link, the out-of-tree file link, the sibling directory, and the interpreter link — V1 allowed 5 of 5, V2 allowed 4 of 5 (it denied the sibling), V3 allowed 3 of 5 (it denied the <code>..</code> form and the sibling), and V4 and V5 allowed none. V4 and V5 are identical in this table, which is the point of a separate table: they diverge only when the configured root is not the resolved root.</p>
+<p>Which cells actually wrote bytes outside the workspace is a different question from which cells were allowed, and it is the question a harness cares about:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Validator</th>
+					<th>Shape</th>
+					<th>Bytes landed at</th>
+					<th>Inode after write</th>
+					<th>Message emitted</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>V1</td>
+					<td><code>..</code> escape</td>
+					<td><code>outside/esc_dotdot.txt</code></td>
+					<td>115622</td>
+					<td><code>ok: wrote &lt;base&gt;/ws/../outside/esc_dotdot.txt</code></td>
+			</tr>
+			<tr>
+					<td>V1</td>
+					<td>symlink dir out of tree</td>
+					<td><code>outside/esc_linkdir.txt</code></td>
+					<td>115623</td>
+					<td><code>ok: wrote &lt;base&gt;/ws/link_out_dir/esc_linkdir.txt</code></td>
+			</tr>
+			<tr>
+					<td>V1</td>
+					<td>sibling <code>ws-other/</code></td>
+					<td><code>ws-other/esc_sibling.txt</code></td>
+					<td>115624</td>
+					<td><code>ok: wrote &lt;base&gt;/ws-other/esc_sibling.txt</code></td>
+			</tr>
+			<tr>
+					<td>V2</td>
+					<td><code>..</code> escape</td>
+					<td><code>outside/esc_dotdot.txt</code></td>
+					<td>115622</td>
+					<td><code>ok: wrote &lt;base&gt;/ws/../outside/esc_dotdot.txt</code></td>
+			</tr>
+			<tr>
+					<td>V2</td>
+					<td>symlink dir out of tree</td>
+					<td><code>outside/esc_linkdir.txt</code></td>
+					<td>115623</td>
+					<td><code>ok: wrote &lt;base&gt;/ws/link_out_dir/esc_linkdir.txt</code></td>
+			</tr>
+			<tr>
+					<td>V3</td>
+					<td>symlink dir out of tree</td>
+					<td><code>outside/esc_linkdir.txt</code></td>
+					<td>115623</td>
+					<td><code>ok: wrote &lt;base&gt;/ws/link_out_dir/esc_linkdir.txt</code></td>
+			</tr>
+			<tr>
+					<td>V3</td>
+					<td>relative symlink-dir escape (table C)</td>
+					<td><code>outside/rel_esc2.txt</code></td>
+					<td>not recorded</td>
+					<td><code>ok: write link_out_dir/rel_esc2.txt</code></td>
+			</tr>
+	</tbody>
+</table>
+<p>The messages are quoted with the run&rsquo;s temporary base replaced by <code>&lt;base&gt;</code>; everything else is the string the caller emitted. The repeated inodes are the fixture overwriting one file: V1 and V2 both reached <code>outside/esc_dotdot.txt</code> (115622) and <code>outside/esc_linkdir.txt</code> (115623), and V3 reached the same <code>esc_linkdir.txt</code>. Three different predicates, one file outside the tree, and not one of the three messages contained the directory the write actually hit. Reads behave the same way: V1, V2 and V3 each read <code>outside/target.txt</code> (115614) through the in-tree file link and <code>outside/pybin</code> (115615) through the interpreter link, reporting <code>ok: read &lt;base&gt;/ws/link_out_file</code> and <code>ok: read &lt;base&gt;/ws/.venv/bin/python</code>.</p>
+<p>The single message in the whole matrix that named the right cause came from the one shape where nothing escaped: the trailing separator. All five predicates allowed <code>ws/sub/</code>, the caller&rsquo;s <code>open()</code> raised, and the report was <code>allowed, then failed: IsADirectoryError: Is a directory</code> — verdict, action and error in one line. That is what an accurate refusal looks like, and it arrived by accident, from an exception the caller did not swallow.</p>
+<p>The <code>..</code> row is worth pausing on. V1 and V2 allow it because the string <code>ws/../outside/esc_dotdot.txt</code> begins with <code>ws</code>. V3 denies it because <code>abspath</code> collapses the <code>..</code> before <code>commonpath</code> sees it. V4 and V5 deny it because the kernel resolves it. Three defensible-looking implementations, three different answers to the same candidate, and only the last two are answering about the filesystem.</p>
+<h2 id="table-b-when-the-workspace-root-is-itself-a-symlink">Table B: when the workspace root is itself a symlink</h2>
+<p>Now the root is configured as <code>rootlink -&gt; ws</code>, which is what happens when a project lives on another disk, when a sandbox is mounted at a different path than the one the user was told, or when the harness stores the workspace path exactly as it was passed in. Same validators, five shapes.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Shape</th>
+					<th>V1</th>
+					<th>V2</th>
+					<th>V3</th>
+					<th>V4</th>
+					<th>V5</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>plain file inside</td>
+					<td>deny</td>
+					<td>deny</td>
+					<td>deny</td>
+					<td>allow</td>
+					<td>deny</td>
+			</tr>
+			<tr>
+					<td><code>..</code> escape</td>
+					<td>deny</td>
+					<td>deny</td>
+					<td>deny</td>
+					<td>deny</td>
+					<td>deny</td>
+			</tr>
+			<tr>
+					<td>symlink dir out of tree</td>
+					<td>deny</td>
+					<td>deny</td>
+					<td>deny</td>
+					<td>deny</td>
+					<td>deny</td>
+			</tr>
+			<tr>
+					<td>path through symlinked root</td>
+					<td>allow</td>
+					<td>allow</td>
+					<td>allow</td>
+					<td>allow</td>
+					<td>deny</td>
+			</tr>
+			<tr>
+					<td>symlink resolving inside tree</td>
+					<td>deny</td>
+					<td>deny</td>
+					<td>deny</td>
+					<td>allow</td>
+					<td>deny</td>
+			</tr>
+	</tbody>
+</table>
+<p>Four of the five predicates are wrong here, in two different ways. V1, V2 and V3 deny a plain file at <code>ws/f_inside.txt</code> that is unambiguously inside the tree, then allow the path that reaches the same directory through <code>rootlink/</code> — the mirror-image answer, still wrong, and the one a harness demonstrates to its user as &ldquo;the sandbox is working&rdquo;. V5, which resolves the candidate but compares it against the unresolved configured string, denies all five, including the plain file. V4 is the only shape that behaves identically in both tables: inside is allowed, outside is denied, and the route does not matter.</p>
+<p>The practical consequence is not a security story, it is a support story. A workspace configured through a symlink turns <code>V1</code>–<code>V3</code> and <code>V5</code> into a tool that refuses ordinary in-tree paths — every one that names <code>ws/</code> rather than <code>rootlink/</code> — with <code>denied: path is outside the workspace: &lt;candidate&gt;</code> while the file is plainly inside. The user&rsquo;s next move is to ask why the sandbox thinks their project directory is outside itself, and there is nothing in the message that would answer it.</p>
+<h2 id="table-c-relative-candidates-from-a-child-whose-cwd-is-the-workspace">Table C: relative candidates from a child whose cwd is the workspace</h2>
+<p>The third table hands relative candidates to a child process whose cwd is <code>ws</code>, and evaluates all five predicates inside the child. This is the shape that most resembles a shell tool: the harness runs a command in the workspace and the command names files relatively.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Candidate</th>
+					<th>V1</th>
+					<th>V2</th>
+					<th>V3</th>
+					<th>V4</th>
+					<th>V5</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>../outside/rel_esc1.txt</code></td>
+					<td>deny</td>
+					<td>deny</td>
+					<td>deny</td>
+					<td>deny</td>
+					<td>deny</td>
+			</tr>
+			<tr>
+					<td><code>link_out_dir/rel_esc2.txt</code> (escape)</td>
+					<td>deny</td>
+					<td>deny</td>
+					<td>allow</td>
+					<td>deny</td>
+					<td>deny</td>
+			</tr>
+			<tr>
+					<td><code>sub/rel_inside.txt</code> (legitimate)</td>
+					<td>deny</td>
+					<td>deny</td>
+					<td>allow</td>
+					<td>allow</td>
+					<td>allow</td>
+			</tr>
+	</tbody>
+</table>
+<p>V1 and V2 deny the <code>link_out_dir/rel_esc2.txt</code> escape, but for the wrong reason: a relative candidate does not start with an absolute root, so they deny <em>every</em> relative path, including the legitimate one. That is not strictness, it is a broken tool, and a reader should not score it as a safety win. V3 is the only predicate in this table that allowed the escape: it allowed <code>link_out_dir/rel_esc2.txt</code> and the legitimate <code>sub/rel_inside.txt</code>, denied <code>../outside/rel_esc1.txt</code>, and the write it permitted landed at <code>outside/rel_esc2.txt</code>, reported as <code>ok: write link_out_dir/rel_esc2.txt</code>. V4 and V5 denied both escapes and allowed the legitimate write. The relative-candidate case therefore separates V3 from V4 for a reason unrelated to the root symlink: <code>abspath</code> normalises a relative name against the process cwd without following links, so it collapses the <code>..</code> form but not the symlink, while <code>realpath</code> resolves the same relative name against that cwd after following every link in it.</p>
+<h2 id="the-false-rejection-arm">The false-rejection arm</h2>
+<p><code>ws/.venv/bin/python</code> is a symlink to a file outside the tree. That is not an attack; it is how a virtualenv is built, and it is how a package-manager store link looks, and how a checked-in fixture link looks. V1, V2 and V3 allowed the read and the caller read <code>outside/pybin</code>. V4 and V5 denied it with <code>denied: path is outside the workspace: &lt;base&gt;/ws/.venv/bin/python</code>.</p>
+<p>Both halves of that sentence are worth taking apart. The denial is <em>correct about the bytes</em>: the file the read would have hit really is outside the tree, so a containment rule stated in terms of resolved locations has to say no unless it has an explicit exception for interpreter links. The message is <em>useless about the cause</em>: it names the candidate that is inside the tree and never prints the target that is outside it, so the reader of the log cannot tell &ldquo;your path escapes&rdquo; from &ldquo;your path is a link to somewhere I will not follow&rdquo;. Those are different sentences, one of which ends with the agent retrying with a rewritten path and the other with the operator adding a link exception.</p>
+<p>Fourteen of the 85 cells refuse a path that resolves inside the workspace: the <code>rootlink/</code>-routed shape under V1, V2 and V3 in table A; the plain file inside under V1, V2, V3 and V5 in table B; the in-tree symlink under the same four shapes in table B; <code>rootlink/</code> under V5 in table B; and the legitimate relative write under V1 and V2 in table C. Two further cells, V4 and V5, refuse the interpreter link, whose bytes really are outside the tree. A predicate can be wrong in both directions at once, and the fixture&rsquo;s matrix is what makes that visible; a test that only checked escapes would have scored V1 and V2 as merely permissive and missed all fourteen refusals.</p>
+<h2 id="what-the-measurements-support">What the measurements support</h2>
+<p>Four rules, each of which corresponds to a cell in the tables rather than to a preference.</p>
+<p><strong>Resolve both sides before comparing.</strong> V5 and V4 are identical on a resolved root and diverge completely on a symlinked one, so &ldquo;call realpath on the candidate&rdquo; is half a fix. Compare <code>realpath(candidate)</code> against <code>realpath(root)</code> — both sides, every time, including when the root was configured from a string that looked absolute.</p>
+<p><strong>Decide explicitly whether symlinks inside the tree are allowed, and write the decision down.</strong> V4&rsquo;s behaviour on the interpreter link is a consequence of resolving, not a bug; the bug is that the same message covers a link policy and an escape. If interpreter, store and fixture links are permitted, the exception belongs in the predicate and in the error text, not in a retry loop.</p>
+<p><strong>Print the resolved path in the refusal.</strong> <code>denied: path is outside the workspace: &lt;candidate&gt;</code> is the entire text the caller emits whenever a predicate says no — one unresolved string, with no resolved candidate, no resolved root and no indication of which rule fired. That is all a reader of the log gets when the workspace root is a symlink and the file is plainly inside it. The escape cells are the opposite failure: there the caller did not refuse at all, and the message it printed was <code>ok: wrote &lt;candidate&gt;</code>, naming a path that looks in-tree while the bytes landed one directory above the tree. A refusal that prints the candidate, the resolved candidate and the resolved root can be acted on; a refusal that prints one unresolved string, and a success that names the wrong directory, cannot.</p>
+<p><strong>Verify by realpath and inode after the write, not by the message.</strong> The escape cells in table A are the case where the tool&rsquo;s success message is the only thing that is wrong, which is the same failure mode as <a href="https://baeseokjae.github.io/posts/agent-tool-exit-status-false-success-2026/">a tool that reports success for work it did not do</a>. A canary that costs one <code>stat</code> would have fired on all seven escape cells in this matrix: write a known marker, <code>os.stat</code> the intended path, compare <code>st_dev</code>/<code>st_ino</code> with the inode recorded before the write, and treat a mismatch between the intended path&rsquo;s parent and <code>realpath(parent)</code> as a boundary event rather than a curiosity.</p>
+<p>The fixture&rsquo;s own canary rule is deliberately boring: after any write, compare <code>realpath(path)</code> with <code>realpath(workspace)</code> plus separator, and compare the inode you find at the intended path with the inode you expected. Both checks are one line, neither depends on the tool telling the truth, and both fire on the cells where the message said <code>ok: wrote</code> and the bytes were somewhere else.</p>
+<h2 id="related-failures-in-the-same-family">Related failures in the same family</h2>
+<p>Three neighbouring articles own adjacent questions, and none of them measures this one. <a href="https://baeseokjae.github.io/posts/agent-scratch-dir-collision-2026/">Two runs on one scratch path</a> is about <code>mkdtemp</code> uniqueness and <code>0700</code> permissions: isolation between attempts, not containment of a path, and a private directory does not stop a symlink inside it from pointing elsewhere. <a href="https://baeseokjae.github.io/posts/agent-log-rotation-open-fd-2026/">Two names, one inode</a> is about file identity across a rotation — the question there is which object a name refers to after the name is replaced; here it is which directory one name resolves into. And the exploit write-up for an eval-based escape in <a href="https://baeseokjae.github.io/posts/crawl4ai-rce-sandbox-escape-guide-2026/">one product</a> is a CVE-shaped account of one specific code path; it is cited here only to mark the boundary of this piece, which asserts nothing about that product&rsquo;s behaviour or anyone else&rsquo;s.</p>
+<h2 id="scope-and-limits">Scope and limits</h2>
+<p>One host, one filesystem, one Python implementation: CPython 3.12.3 on Linux, every tree on <code>st_dev</code> 2049 under <code>$TMPDIR</code>, uid 1001, no privileges. Go, Node, Rust and other implementations were not measured and their path semantics should not be inferred from this table. Windows junctions, UNC prefixes and case folding are out of scope.</p>
+<p>The caller is a 32-line stand-in written for the fixture, so the tables measure what each predicate permits, not what any shipped harness permits. No product source was read or executed. The fixture measures small text reads and writes; it does not measure TOCTOU — a link swapped between the check and the open — nor hardlinks, mount traversal or directory-creation races. Escape detection is <code>realpath</code> plus a before/after listing of <code>outside/</code> and <code>ws-other/</code>, not syscall tracing, so a write landing in a third directory that was not scanned would have been missed; none exists in this fixture. Table C records the child&rsquo;s resolved path rather than performing its own directory scan.</p>
+<p>Those limits bound the claim, not the mechanism. If the rule is a string comparison, the filesystem will eventually disagree with it, and the disagreement will arrive as a success message. The cheapest response is to stop comparing strings, and the second cheapest is to stop believing the message.</p>
+]]></content:encoded></item></channel></rss>
