@@ -563,6 +563,284 @@
 <p>One host, one filesystem, one Python implementation: CPython 3.12.3 on Linux, every tree on <code>st_dev</code> 2049 under <code>$TMPDIR</code>, uid 1001, no privileges. Go, Node, Rust and other implementations were not measured and their path semantics should not be inferred from this table. Windows junctions, UNC prefixes and case folding are out of scope.</p>
 <p>The caller is a 32-line stand-in written for the fixture, so the tables measure what each predicate permits, not what any shipped harness permits. No product source was read or executed. The fixture measures small text reads and writes; it does not measure TOCTOU — a link swapped between the check and the open — nor hardlinks, mount traversal or directory-creation races. Escape detection is <code>realpath</code> plus a before/after listing of <code>outside/</code> and <code>ws-other/</code>, not syscall tracing, so a write landing in a third directory that was not scanned would have been missed; none exists in this fixture. Table C records the child&rsquo;s resolved path rather than performing its own directory scan.</p>
 <p>Those limits bound the claim, not the mechanism. If the rule is a string comparison, the filesystem will eventually disagree with it, and the disagreement will arrive as a success message. The cheapest response is to stop comparing strings, and the second cheapest is to stop believing the message.</p>
+]]></content:encoded></item><item><title>Exit 141: When the Tool Call That Worked Reports Failure (2026)</title><link>https://baeseokjae.github.io/posts/agent-sigpipe-false-failure-2026/</link><pubDate>Tue, 22 Dec 2026 00:00:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-sigpipe-false-failure-2026/</guid><description>A step pipes its output through head, the producer dies of SIGPIPE at 141, and one shell option decides whether the harness reads 0 or 141. Thirty-eight measured cells, the truncated log, and the retry that repeats the work.</description><content:encoded><![CDATA[<p>Your agent runs <code>seq 1 2000000 | head -n 1</code> because its instructions say to keep tool output small. It gets its line. The producer is killed before it finishes writing, and the pipeline reports <code>141</code> — the status a harness reads as &ldquo;the command failed&rdquo;. The step that produced exactly the output it was asked for is now a failed step. If the harness retries on non-zero, the step runs again, and anything it had already written, committed or uploaded happens a second time.</p>
+<p>This is the mirror image of the failure I measured three weeks ago, and the connection is not incidental. <a href="/posts/agent-tool-exit-status-false-success-2026/">That article</a> measured a pipeline whose command fails and whose harness is told <code>0</code> because the last element of the pipeline was <code>tail</code>; its first recommendation is <code>set -o pipefail</code>. This article measures the same option working correctly and producing the opposite misreport: a step that succeeded is reported as failed, with a status that a retry policy cannot tell apart from a real command failure. If you have already taken that advice, you have turned on the mechanism described here. Nothing in the earlier article is wrong — its &ldquo;What pipefail fixes, and the three things it does not&rdquo; section lists three shapes, and this false-failure direction is not one of them.</p>
+<p>The measurements come from a fixture that crosses five producers with four consumers and two shell settings: thirty-eight recorded cells, plus twenty-four repeat runs, six runs of a <code>tee</code> capture arm and four runs of a retry arm, executed on one two-CPU Linux host with bash 5.2.21, GNU coreutils 9.4 and CPython 3.12.3. No coding agent, harness or vendor product was executed, so nothing below is a claim about a named product&rsquo;s internals; it is a measurement of the shell behaviour every one of them sits on. Every cell took under five seconds, and eighteen of the thirty-eight finished in under a tenth of a second; the raw records are published so you can check the arithmetic.</p>
+<h2 id="what-the-shell-actually-reports">What the shell actually reports</h2>
+<p>The mechanism is two lines of the bash manual. <a href="https://www.gnu.org/software/bash/manual/html_node/The-Set-Builtin.html">Bash&rsquo;s <code>set</code> builtin</a> defines <code>pipefail</code>: &ldquo;If set, the return value of a pipeline is the value of the last (rightmost) command to exit with a non-zero status, or zero if all commands in the pipeline exit successfully. This option is disabled by default.&rdquo; With it unset, the return value is the last command&rsquo;s — the consumer&rsquo;s. <a href="https://www.gnu.org/software/bash/manual/html_node/Pipelines.html">Bash&rsquo;s Pipelines section</a> adds the part that matters for a harness: &ldquo;If a pipeline is not executed asynchronously, the shell waits for all commands in the pipeline to complete.&rdquo; The shell waits for the producer, knows how it died, and still hands the caller one number.</p>
+<p>The number itself is a convention, not a syscall result. <a href="https://man7.org/linux/man-pages/man7/signal.7.html">signal(7)</a> lists <code>SIGPIPE</code> as signal 13, &ldquo;Broken pipe: write to pipe with no readers&rdquo;, and the 128+N convention turns that into 141. <a href="https://www.gnu.org/software/coreutils/manual/html_node/head-invocation.html">The coreutils manual</a> describes what <code>head</code> does: &ldquo;head prints the first part (10 lines by default) of each file&rdquo;, and &ldquo;it reads from standard input if no files are given&rdquo;. Reading forty lines and exiting is the whole job. The consumer is not misbehaving; the producer is not failing; the pipeline status is simply reporting the wrong element&rsquo;s fate.</p>
+<h2 id="thirty-eight-cells-same-pipeline-two-numbers">Thirty-eight cells: same pipeline, two numbers</h2>
+<p>Each cell ran one producer through one consumer inside a generated bash script, with the whole pipeline&rsquo;s stdout and stderr redirected to files, and printed the shell&rsquo;s <code>$?</code> together with <code>${PIPESTATUS[@]}</code> so the per-element wait statuses survived. The producers were <code>seq 1 2000000</code>, <code>yes rockb-payload-line</code>, <code>python3 py_producer.py 2000000</code> (a loop printing numbered lines, last line <code>SENTINEL-END</code>), <code>grep -r ROCKBTOKEN</code> over a 24 MiB tree of 48 files, and a side-effect producer that appends a line to a side file every 1,000 lines. The consumers were <code>head -n 1</code>, <code>head -n 40</code>, <code>grep -q -m1</code>, and <code>wc -l</code>. <code>yes | wc -l</code> was excluded because an unbounded producer never lets the consumer return.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Producer</th>
+					<th>Consumer</th>
+					<th>pipefail off</th>
+					<th>pipefail on</th>
+					<th>PIPESTATUS (both settings)</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>seq 1 2000000</code></td>
+					<td><code>head -n 1</code></td>
+					<td>0</td>
+					<td>141</td>
+					<td><code>[141 0]</code></td>
+			</tr>
+			<tr>
+					<td><code>seq 1 2000000</code></td>
+					<td><code>head -n 40</code></td>
+					<td>0</td>
+					<td>141</td>
+					<td><code>[141 0]</code></td>
+			</tr>
+			<tr>
+					<td><code>seq 1 2000000</code></td>
+					<td><code>grep -q -m1</code></td>
+					<td>0</td>
+					<td>141</td>
+					<td><code>[141 0]</code></td>
+			</tr>
+			<tr>
+					<td><code>yes rockb-payload-line</code></td>
+					<td><code>head -n 1</code></td>
+					<td>0</td>
+					<td>141</td>
+					<td><code>[141 0]</code></td>
+			</tr>
+			<tr>
+					<td><code>yes rockb-payload-line</code></td>
+					<td><code>head -n 40</code></td>
+					<td>0</td>
+					<td>141</td>
+					<td><code>[141 0]</code></td>
+			</tr>
+			<tr>
+					<td><code>yes rockb-payload-line</code></td>
+					<td><code>grep -q -m1</code></td>
+					<td>0</td>
+					<td>141</td>
+					<td><code>[141 0]</code></td>
+			</tr>
+			<tr>
+					<td><code>grep -r ROCKBTOKEN</code></td>
+					<td><code>head -n 1</code></td>
+					<td>0</td>
+					<td>141</td>
+					<td><code>[141 0]</code></td>
+			</tr>
+			<tr>
+					<td><code>grep -r ROCKBTOKEN</code></td>
+					<td><code>head -n 40</code></td>
+					<td>0</td>
+					<td>141</td>
+					<td><code>[141 0]</code></td>
+			</tr>
+			<tr>
+					<td><code>grep -r ROCKBTOKEN</code></td>
+					<td><code>grep -q -m1</code></td>
+					<td>0</td>
+					<td>141</td>
+					<td><code>[141 0]</code></td>
+			</tr>
+			<tr>
+					<td><code>python3 py_producer.py</code></td>
+					<td><code>head -n 1</code></td>
+					<td>0</td>
+					<td>1</td>
+					<td><code>[1 0]</code></td>
+			</tr>
+			<tr>
+					<td><code>python3 py_producer.py</code></td>
+					<td><code>head -n 40</code></td>
+					<td>0</td>
+					<td>1</td>
+					<td><code>[1 0]</code> on, <code>[120 0]</code> off</td>
+			</tr>
+			<tr>
+					<td><code>python3 py_producer.py</code></td>
+					<td><code>grep -q -m1</code></td>
+					<td>0</td>
+					<td>120</td>
+					<td><code>[1 0]</code> off, <code>[120 0]</code> on</td>
+			</tr>
+			<tr>
+					<td>side-effect producer</td>
+					<td><code>head -n 1</code></td>
+					<td>0</td>
+					<td>1</td>
+					<td><code>[1 0]</code></td>
+			</tr>
+			<tr>
+					<td>side-effect producer</td>
+					<td><code>head -n 40</code></td>
+					<td>0</td>
+					<td>1</td>
+					<td><code>[1 0]</code></td>
+			</tr>
+			<tr>
+					<td>side-effect producer</td>
+					<td><code>grep -q -m1</code></td>
+					<td>0</td>
+					<td>1</td>
+					<td><code>[120 0]</code> off, <code>[1 0]</code> on</td>
+			</tr>
+	</tbody>
+</table>
+<p>Eight more cells read to end of stream: <code>wc -l</code> against all four producers reported <code>0</code> under both settings with <code>PIPESTATUS [0 0]</code>, because no element exits early and nothing is left to kill.</p>
+<p>Two numbers need reading carefully. First, <code>PIPESTATUS</code> is identical in both settings across the eighteen shell early-exit cells and the eight <code>wc -l</code> cells; it differs in only three of the twelve interpreter cells, and there only because the interpreter&rsquo;s own code moved between 1 and 120. The information about which process died of what signal exists in the shell in every one of these cells; <code>pipefail</code> only chooses whether it is what the pipeline returns. A wrapper that captures <code>${PIPESTATUS[@]}</code> can answer &ldquo;did the producer die of a signal&rdquo; at any time, and the pipeline status alone never can.</p>
+<p>Second, the interpreter rows are not 141 at all, and the reason is one line of the Python documentation: <a href="https://docs.python.org/3/library/signal.html">the <code>signal</code> module</a> states that &ldquo;SIGPIPE is ignored (so write errors on pipes and sockets can be reported as ordinary Python exceptions)&rdquo;. A Python producer does not die of signal 13. It gets <code>BrokenPipeError: [Errno 32] Broken pipe</code>, and the interpreter exits 1 — or, in three of the twelve interpreter cells and in none of the twenty-four repeats, 120. I did not find a documented explanation for the 120, and the repeats show it is not stable, so treat the exact non-141 code as unspecified and the fact that it is non-zero as the finding.</p>
+<h2 id="the-cost-you-do-not-see-a-traceback-in-a-successful-steps-log">The cost you do not see: a traceback in a successful step&rsquo;s log</h2>
+<p>All twelve interpreter cells wrote a traceback to stderr: 170 bytes or 294 bytes of <code>Traceback (most recent call last)</code> ending in <code>BrokenPipeError: [Errno 32] Broken pipe</code>. Six of those twelve cells reported the pipeline as <code>0</code> — the step was a success — and still produced that traceback in the captured stderr.</p>
+<p>That combination is worse than either failure mode alone. A harness whose log scanner greps for <code>Traceback</code>, <code>Error</code> or <code>Exception</code> will flag a step that exited successfully and produced exactly the requested output. A harness that classifies on the exit code alone will call it clean and leave the traceback in the artifact for the next reader, human or model, to find. Note that this only appears if the wrapper redirects the whole pipeline: an earlier version of my harness attached <code>2&gt;</code> to the consumer only and silently dropped producer stderr, which is also what a naive wrapper does. The corrected harness redirects the pipeline, and every number here comes from it.</p>
+<h2 id="the-artifact-ends-mid-token-and-the-pipeline-says-the-step-worked">The artifact ends mid-token, and the pipeline says the step worked</h2>
+<p>The second consequence is the file the step was supposed to leave behind. <code>producer | tee step.log | head -n 1</code> is a common shape: keep the full output in a log, show one line to the model. When the consumer exits, <code>tee</code> gets SIGPIPE on its next write, the producer is killed, and the log stops wherever the kill landed.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Producer</th>
+					<th>pipefail</th>
+					<th>Reported</th>
+					<th>PIPESTATUS</th>
+					<th>Log bytes</th>
+					<th>Log ends on a line boundary</th>
+					<th>Last bytes</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>seq</code></td>
+					<td>off</td>
+					<td>0</td>
+					<td><code>[141 141 0]</code></td>
+					<td>65,536</td>
+					<td>no</td>
+					<td><code>1277</code></td>
+			</tr>
+			<tr>
+					<td><code>seq</code></td>
+					<td>on</td>
+					<td>141</td>
+					<td><code>[141 141 0]</code></td>
+					<td>8,192</td>
+					<td>no</td>
+					<td><code>1860</code></td>
+			</tr>
+			<tr>
+					<td><code>grep -r</code></td>
+					<td>off</td>
+					<td>0</td>
+					<td><code>[141 141 0]</code></td>
+					<td>8,192</td>
+					<td>no</td>
+					<td><code>.../f012.txt:ROCKBTOKEN f</code></td>
+			</tr>
+			<tr>
+					<td><code>grep -r</code></td>
+					<td>on</td>
+					<td>141</td>
+					<td><code>[141 141 0]</code></td>
+					<td>65,536</td>
+					<td>no</td>
+					<td><code>/tmp</code></td>
+			</tr>
+			<tr>
+					<td><code>python3</code></td>
+					<td>off</td>
+					<td>0</td>
+					<td><code>[1 141 0]</code></td>
+					<td>8,210</td>
+					<td>yes</td>
+					<td><code>row 259 payload payload payload</code></td>
+			</tr>
+			<tr>
+					<td><code>python3</code></td>
+					<td>on</td>
+					<td>141</td>
+					<td><code>[120 141 0]</code></td>
+					<td>8,210</td>
+					<td>yes</td>
+					<td><code>row 259 payload payload payload</code></td>
+			</tr>
+	</tbody>
+</table>
+<p>The size of the truncated log is not a property of the step; it is an artefact of how much had been flushed when the kill arrived, which is why the same command produced 8 KiB in one setting and 64 KiB in the other. And &ldquo;no trailing newline&rdquo; is the only signal in the file that it was cut. The Python rows are the exception in the strict sense — buffered writes landed on a line boundary in both of that producer&rsquo;s <code>tee</code> runs — so the honest claim is that truncation is certain and mid-line is common, not that it is universal. A reader who opens <code>step.log</code> and finds 260 lines ending at <code>row 259</code> has no way to know the step was supposed to produce 2,000,000 rows unless a sentinel was expected and is missing.</p>
+<h2 id="the-retry-turns-one-step-into-two">The retry turns one step into two</h2>
+<p>The expensive part is what a harness does with <code>141</code>. A reasonable policy is &ldquo;retry while rc != 0, up to three attempts&rdquo;. I ran that policy over <code>producer | head -n 40</code> with two producer shapes.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Producer</th>
+					<th>pipefail</th>
+					<th>Attempts</th>
+					<th>Attempt reported</th>
+					<th>Side-file lines</th>
+					<th>Commits in throwaway repo</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>shell loop, appends every 500 lines</td>
+					<td>off</td>
+					<td>1</td>
+					<td>0</td>
+					<td>0</td>
+					<td>0</td>
+			</tr>
+			<tr>
+					<td>shell loop, appends every 500 lines</td>
+					<td>on</td>
+					<td>3</td>
+					<td>141, 141, 141</td>
+					<td>0</td>
+					<td>0</td>
+			</tr>
+			<tr>
+					<td>Python, appends and commits every 500 lines</td>
+					<td>off</td>
+					<td>1</td>
+					<td>0</td>
+					<td>1</td>
+					<td>1</td>
+			</tr>
+			<tr>
+					<td>Python, appends and commits every 500 lines</td>
+					<td>on</td>
+					<td>3</td>
+					<td>1, 1, 1</td>
+					<td>3</td>
+					<td>4</td>
+			</tr>
+	</tbody>
+</table>
+<p>Read the two shell rows as a control: with <code>head -n 40</code> the shell producer is killed before it reaches its first 500-line checkpoint, so nothing had happened yet and the retry harms nobody — it just burns two more attempts on a step that was already fine. The duplicate only appears once the producer got far enough to do the work before dying, which is what the Python rows model: one attempt and one commit under <code>pipefail</code> off, three attempts, three side-file lines and four commits under <code>pipefail</code> on. In the fixture the side effect is a line in a file and a commit in a throwaway repository. In a real step it is the migration, the upload, the email, the cache invalidation — the class of side effects <a href="/posts/agent-tool-retry-duplicate-side-effects-2026/">the retry article</a> exists to prevent, here triggered by a policy that is behaving exactly as written.</p>
+<h2 id="where-the-number-came-from-and-what-the-consumer-changed">Where the number came from, and what the consumer changed</h2>
+<p>The threshold decides whether you ever meet this. <code>head -n 1</code> on a producer that finishes in under a pipe-buffer&rsquo;s worth of bytes produces no SIGPIPE at all, because there is nothing left to write when the reader leaves. That is why <code>wc -l</code> is in the matrix: it reads to end of stream, so it reports <code>0</code> in all eight of its cells, under both settings, with <code>PIPESTATUS [0 0]</code>. The bug appears only on the large outputs the pipe was added to tame — the ones big enough that the producer is still writing when the consumer stops reading.</p>
+<p>Nothing in this measurement distinguishes a harness that chose a small output budget from one that pipes to <code>head</code> because a prompt told it to. That distinction belongs to <a href="/posts/agent-tool-result-truncation-loss-2026/">the truncation article</a>, where the budget itself is the subject; here the loss comes from a process that was killed while writing, and the status channel is the thing that misreports it. A sibling shape is a tool blocked reading stdin that nobody writes to — <a href="/posts/agent-tool-interactive-prompt-hang-2026/">the same pipe pair seen from the other end</a> — and a third is a killed parent leaving a live child, where <a href="/posts/agent-tool-timeout-orphan-process-2026/">the status describes the parent while the child keeps working</a>. All three end with a status the harness has to interpret rather than trust.</p>
+<h2 id="the-rule-a-harness-needs">The rule a harness needs</h2>
+<p>Three cases collapse into one integer in every shell above, and a harness that keeps only the integer cannot separate them: the command failed; the command succeeded but the consumer stopped reading; the reader went away mid-write and the producer was killed. The following follows from the cells, and each item is checkable in the records.</p>
+<p>Never classify <code>128+N</code> as &ldquo;the command failed&rdquo; without reading the element statuses. In the nine pipefail-off early-exit cells the pipeline reported <code>0</code> while <code>PIPESTATUS</code> reported the producer&rsquo;s <code>141</code>; in the nine pipefail-on cells it reported <code>141</code>, which is the producer&rsquo;s signal death and not the step&rsquo;s outcome. Neither number tells you whether the work was done. If your wrapper cannot capture the per-element array, capture it from a generated script rather than an inline <code>eval</code> string, so the array survives quoting.</p>
+<p>Treat &ldquo;the consumer exited first&rdquo; as a distinct classification, not an error. <code>PIPESTATUS</code> distinguishes it in one comparison: if the consumer&rsquo;s status is 0 and the producer&rsquo;s is 141, the step produced what was asked and the producer was cut off. That is a success with a caveat, and the caveat is the artifact.</p>
+<p>Avoid <code>| head</code> inside the step; limit the output in the tool wrapper. A tool-side limit truncates a copy and leaves the producing process to finish, which is why the <code>wc -l</code> cells never show the fault. The pipe is the thing that kills, and it is usually not what the reader wanted — a tool-level cap, an explicit <code>-n</code> count on the command itself, or a <code>head</code> applied at the harness layer all avoid it. If you must keep the log, put the sentinel last and check for it; a captured file that lacks the sentinel is a truncated file, and no status code will tell you that.</p>
+<p>For a Python producer, close the output and exit 0. <code>sys.stdout.close()</code> inside a <code>try/finally</code> after <code>flush()</code>, or writing through a wrapper that swallows <code>BrokenPipeError</code>, turns the same early exit into a clean exit — the work succeeded, and the traceback was only the interpreter tidying up a socket that had already been read.</p>
+<p>Finally, order the retry: if the pipeline&rsquo;s non-zero status may be a producer signal, check the per-element array before retrying, and make retries idempotent for the side effects you cannot check. The duplicate in the table above cost one commit per attempt; the retry policy itself was not wrong, it was given a status it could not interpret.</p>
+<h2 id="limits">Limits</h2>
+<p>Single host, single kernel, two CPUs: bash 5.2.21 on Linux aarch64 with coreutils 9.4 and CPython 3.12.3. One trial per matrix cell, with twenty-four repeats only for the interpreter pairs, which is why the 120 exit code is described as unstable rather than characterised. The grep tree is 24 MiB rather than the 200 MB the plan named, to stay inside the fixture cap; the arm&rsquo;s purpose — a producer still writing when the consumer exits — holds at that size, and it produced <code>141</code> in every cell. The retry arm uses a shell loop and a throwaway git repository as a stand-in for a harness and for a real side effect; I did not run a harness, and the retry table is a model of the policy, not a measurement of any product. The <code>tee</code> arm&rsquo;s Python rows did not truncate mid-line, which is reported above rather than averaged away.</p>
+<h2 id="reproducing-it">Reproducing it</h2>
+<p>The four records behind the tables are published: <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-sigpipe-false-failure-2026/cells.json">the cell matrix</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-sigpipe-false-failure-2026/repeats.json">the repeat runs</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-sigpipe-false-failure-2026/tee_arm.json">the tee arm</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-sigpipe-false-failure-2026/retry_arm.json">the retry arm</a>, with <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-sigpipe-false-failure-2026/method.md">the method</a> and <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-sigpipe-false-failure-2026/env.json">the host inventory</a>. The per-cell harness script itself was not kept, so the smallest honest reproduction is the twelve-line script below, which I wrote and ran on the same host while finishing this article: it reproduces the two headline numbers of the first table and the traceback of the third section, and nothing else.</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span><span style="color:#75715e">#!/bin/bash
+</span></span></span><span style="display:flex;"><span><span style="color:#75715e"># bash repro_core.sh            -&gt; reported=0   pipestatus=[141 0]</span>
+</span></span><span style="display:flex;"><span><span style="color:#75715e"># bash repro_core.sh pipefail   -&gt; reported=141 pipestatus=[141 0]</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">[</span> <span style="color:#e6db74">&#34;</span><span style="color:#e6db74">${</span>1<span style="color:#66d9ef">:-</span><span style="color:#e6db74">}</span><span style="color:#e6db74">&#34;</span> <span style="color:#f92672">=</span> pipefail <span style="color:#f92672">]</span> <span style="color:#f92672">&amp;&amp;</span> set -o pipefail
+</span></span><span style="display:flex;"><span>exec 3&gt;&amp;<span style="color:#ae81ff">1</span>
+</span></span><span style="display:flex;"><span>exec &gt;out.txt 2&gt;err.txt
+</span></span><span style="display:flex;"><span>seq <span style="color:#ae81ff">1</span> <span style="color:#ae81ff">2000000</span> | head -n <span style="color:#ae81ff">1</span>
+</span></span><span style="display:flex;"><span>printf <span style="color:#e6db74">&#39;reported=%s pipestatus=[%s] out_bytes=%s\n&#39;</span> <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span>  <span style="color:#e6db74">&#34;</span>$?<span style="color:#e6db74">&#34;</span> <span style="color:#e6db74">&#34;</span><span style="color:#e6db74">${</span>PIPESTATUS[*]<span style="color:#e6db74">}</span><span style="color:#e6db74">&#34;</span> <span style="color:#e6db74">&#34;</span><span style="color:#66d9ef">$(</span>wc -c &lt;out.txt<span style="color:#66d9ef">)</span><span style="color:#e6db74">&#34;</span> &gt;&amp;<span style="color:#ae81ff">3</span>
+</span></span></code></pre></div><p>That script is <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-sigpipe-false-failure-2026/repro_core.sh">published too</a>. Swap the producer for <code>python3 -c 'import sys; [sys.stdout.write(&quot;row %d payload\n&quot; % i) for i in range(2000000)]'</code> and <code>err.txt</code> ends with <code>BrokenPipeError: [Errno 32] Broken pipe</code> while the pipeline reports <code>0</code> with <code>pipefail</code> off. Two things to keep in mind when you run it: <code>exec &gt;</code> must cover the whole pipeline, or the producer&rsquo;s stderr is lost, and <code>head -n 1</code> on a fast producer can finish before the pipe fills, in which case no <code>141</code> appears at all — that is the threshold, not a failed experiment.</p>
+<p>If you maintain a harness, the actionable version of this article is one check: read the per-element statuses, and do not let a single integer decide that a step failed when its consumer exited 0.</p>
 ]]></content:encoded></item><item><title>The Gate Said Clean: Six git Checks That Cannot See What Your Agent Wrote (2026)</title><link>https://baeseokjae.github.io/posts/agent-commit-gate-blind-spots-2026/</link><pubDate>Mon, 21 Dec 2026 13:36:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-commit-gate-blind-spots-2026/</guid><description>A six-state fixture on one Linux host with git 2.43.0: git status --porcelain reported four states and nothing at all for two ignored writes, git diff --quiet exited 0 for an untracked, a staged and both ignored files, and a task that wrote an ignored log plus a tracked edit produced a commit with the log missing while the post-commit diff check still exited 0. A two-assertion gate matched the real commit contents in 18 of 18 cells.</description><content:encoded><![CDATA[<p>An agent finishes a task. The harness runs one command to decide whether anything happened — <code>git diff --quiet</code>, or <code>git status --porcelain | wc -l</code>, or <code>git diff --stat</code> — and the command exits 0. On this fixture that exit code was returned for a file the agent had written and never staged, for a file it had staged, and for two files that were sitting in an ignored directory with the bytes on disk.</p>
 <p>This is not the wrong-directory failure measured in <a href="https://baeseokjae.github.io/posts/agent-shell-cwd-state-leak-2026/">agent-shell-cwd-state-leak-2026</a>: that gate inspected a different directory than the one it thought it was in, while this one runs at the repository root it was handed. Nor is it the noisy-diff failure in <a href="https://baeseokjae.github.io/posts/agent-write-newline-normalization-2026/">agent-write-newline-normalization-2026</a>, where the bytes changed more than the intent; here the diff is empty because the write never entered git&rsquo;s view at all. A healthy, writable, up-to-date repository plus a gate in the right place is still not enough when the gate asks a narrower question than &ldquo;did the artifact enter the commit&rdquo;.</p>
 <p>The direct answer from the measurement: no single one of the six checks a harness commonly runs distinguished all six file states. The best of them, <code>git status --porcelain</code>, covered four of six and was completely silent for both states where the written path was matched by an ignore rule. <code>git diff --quiet</code> reported &ldquo;no changes&rdquo; for four of six, including a staged file that was waiting to be committed.</p>
