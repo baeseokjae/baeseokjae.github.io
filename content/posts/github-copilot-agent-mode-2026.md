@@ -1,11 +1,11 @@
 ---
 cover:
-  alt: 'GitHub Copilot Agent Mode Guide 2026: Multi-File Edits and Autonomous Tasks'
+  alt: 'Copilot Agent Mode in the IDE: settings, policy and when to delegate'
   image: /images/github-copilot-agent-mode-2026.png
   relative: false
 date: 2026-04-21 07:21:53+00:00
-description: Complete guide to GitHub Copilot Agent Mode 2026 — setup, multi-file
-  edits, coding agent, MCP integration, and cost optimization.
+lastmod: '2026-12-23T18:25:11Z'
+description: 'Copilot agent mode in the IDE is a local loop bounded by command approval and admin policy; delegating to a cloud session returns a pull request. Where the documented controls end, what a seat is billed in AI credits, and how to choose between them. Checked 2026-12-23.'
 draft: false
 schema: schema-github-copilot-agent-mode-2026
 tags:
@@ -13,217 +13,95 @@ tags:
 - ai-coding
 - agent-mode
 - developer-tools
-- productivity
-title: 'GitHub Copilot Agent Mode Guide 2026: Multi-File Edits and Autonomous Tasks'
+- developer-productivity
+title: 'Copilot Agent Mode in the IDE: settings, policy and when to delegate'
 ---
 
-GitHub Copilot Agent Mode is now generally available in 2026, transforming Copilot from an autocomplete tool into a fully autonomous coding partner that can edit multiple files, run terminal commands, fix its own errors, and even open pull requests while you sleep. If you've been using Copilot only for inline completions, you're leaving 80% of its value on the table.
+Copilot now gives you two different ways to hand work to a model, and they fail in different places. Agent mode inside your editor is a local loop: Copilot decides which files to change, streams the edits, proposes terminal commands, and by default you approve each command before it runs. Delegation is the other direction: you hand a task to a cloud session, it works in its own environment, and a pull request comes back for review. The first is bounded by an approval gate you can see; the second is bounded by review after the fact. Everything below is about the first case — the editor loop — and about the two things a feature list will not tell you: which controls actually constrain it, and what it charges to your seat.
 
-## What Is GitHub Copilot Agent Mode?
+## The two surfaces, side by side
 
-GitHub Copilot Agent Mode is an agentic execution mode within Copilot Chat that allows the AI to autonomously plan and execute multi-step coding tasks — reading files, making coordinated edits across your codebase, running terminal commands, and iterating until the task is complete. Unlike Ask mode (Q&A only) or Edit mode (single-file changes with explicit instructions), Agent Mode perceives the full context of your repository and acts on it without waiting for step-by-step guidance. As of 2026, Agent Mode is generally available with no preview flags required — it ships out of the box with the VS Code Copilot extension. With 15 million+ Copilot users globally and 90% of Fortune 100 companies already using Copilot, Agent Mode represents the most significant capability upgrade since Copilot launched in 2021. The core tools it uses internally are `read_file`, `edit_file`, and `run_in_terminal`, which it chains together autonomously to accomplish your stated goal.
+| Dimension | Agent mode in the IDE | Delegated cloud session |
+|---|---|---|
+| Where the work happens | Your editor, on your machine or a remote/Dev Container target | Its own environment: cloud sandbox, GitHub Actions-based, or remote |
+| What you get back | Edits you watch, plus terminal commands you confirm | A pull request you review |
+| Command approval | Required by default; an administrator or your editor settings can loosen it | No in-loop command approval; you review the diff afterwards |
+| Repository scope | The workspace you have open | One repository (Actions-based) or across repositories in one organization (cloud sandbox) |
+| Session continuity | Tied to that editor session | Shareable and resumable across clients in a cloud sandbox; website-only in the Actions-based environment |
 
-## Ask Mode vs Edit Mode vs Agent Mode: Understanding the Three Copilot Chat Modes
+The distinction matters because the safety story people tell themselves — "the agent can only touch what I can see" — is only true on the left column. On the right, the containment is the pull request and your branch protection, not a live approval prompt.
 
-Understanding which mode to use — and when — directly determines whether you burn premium requests efficiently or waste them on the wrong tool.
+## Which chat modes you get depends on your IDE
 
-**Ask Mode** is pure Q&A. You ask Copilot about code, architecture decisions, or how a function works, and it responds with explanations, suggestions, or code snippets you can paste manually. No file edits happen. This is the cheapest mode and best for exploration and learning.
+GitHub documents chat modes one IDE at a time, and the five sections on that single page do not agree with each other. In the Visual Studio Code section, Copilot Chat runs in Ask, Agent, or Plan mode, switched from the agents dropdown at the bottom of the chat view. The JetBrains section is the outlier: its agent picker lists six entries — Agent, Ask, Plan and Edit modes, plus Copilot CLI and custom agents — which is four chat modes, one more than VS Code. Visual Studio documents two, Ask and Agent, and adds that chat modes are available in Visual Studio 17.14 and later; plan mode is not among them. Eclipse and Xcode document a different pair, agent mode and plan mode, and name no ask mode. Plan mode is the cheapest defence against a wrong turn wherever it is offered: asking for the plan first costs one turn and lets you reject the approach before any file changes. See [asking Copilot questions in your IDE](https://docs.github.com/en/copilot/how-tos/copilot-in-your-ide/chat-with-copilot/chat-in-ide).
 
-**Edit Mode** applies targeted edits to one or more files you explicitly select. You specify what to change, Copilot applies the diff, and you review it. It's deterministic and fast — ideal for known, well-scoped changes like "refactor this function to use async/await" or "add validation to this form field."
+The page states its own limit in the "Using edit mode" section: edit mode is only available in Visual Studio Code and JetBrains IDEs. That is why the four-mode list in the legacy billing reference — ask, edit, agent, and plan — is not stale residue to be explained away; it names a mode some readers do see, depending on the editor they use. The practical consequence is narrow but real: a screenshot from one IDE showing a mode that another IDE's section does not name is not evidence that the second user is missing a setting, and the reverse is not evidence of a broken install. Check the mode selector in your own editor before assuming a colleague sees the same menu, and read the [legacy billing page](#what-a-seat-is-actually-billed-for) only for the exception it still governs.
 
-**Agent Mode** plans and executes autonomously. You describe an outcome ("add OAuth2 login with GitHub"), and Copilot figures out which files to touch, what tests to write, how to configure environment variables, and what terminal commands to run. It self-corrects when commands fail and iterates until the task is done or it hits a blocker. This consumes more premium requests but handles genuinely complex, multi-step work.
+## What bounds the agent inside your editor
 
-| Feature | Ask Mode | Edit Mode | Agent Mode |
-|---------|----------|-----------|------------|
-| File edits | None | Explicit files only | Any file in repo |
-| Terminal commands | No | No | Yes |
-| Multi-step planning | No | Limited | Yes |
-| Error self-correction | No | No | Yes |
-| Premium request cost | Low | Medium | High |
-| Best for | Q&A, learning | Known refactors | Complex features |
+The operative control is command approval, and GitHub states the default plainly in [using agent mode in your IDE](https://docs.github.com/en/copilot/how-tos/copilot-in-your-ide/use-copilot-agents/use-agent-mode): you review the changes, and by default you approve commands before they run. It also states the caveat in the same paragraph — your administrator, or your own editor settings, may allow some commands to run automatically. So the gate exists, but it is configuration, not an invariant. If you have ever watched an agent run a test command without asking, that was a setting, not a bug.
 
-## How to Set Up Agent Mode in VS Code
+The second control is availability. If the Agent option is missing from your mode selector, an enterprise or organization administrator may have disabled agent mode for your IDE. On Business and Enterprise plans that switch lives in the same policy surface that governs which Copilot features and models licensed users can reach, and organization owners cannot override a decision an enterprise owner has already fixed to a specific value. The mechanics are on [managing Copilot policies for your organization](https://docs.github.com/en/copilot/how-tos/administer-copilot/manage-for-organization/manage-policies) and, for the per-IDE surface list, on [Copilot in your IDE](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-in-ides).
 
-Setting up GitHub Copilot Agent Mode in VS Code takes under five minutes for most developers, assuming you already have a Copilot subscription — Free, Pro, or higher.
+What this means in practice: a team lead who assumes "our policy blocks that" should verify it against the enterprise-level setting, because an organization-level toggle may be inert. And a developer on a personal plan has no administrator at all — their only boundary is their own editor configuration and their willingness to read a diff.
 
-1. **Install or update the GitHub Copilot Chat extension** — open VS Code's Extensions sidebar, search "GitHub Copilot Chat," and ensure you're on version 0.22 or later. Agent Mode is included by default.
-2. **Open Copilot Chat** — press `Ctrl+Shift+I` (or `Cmd+Shift+I` on Mac) to open the Copilot Chat panel.
-3. **Switch to Agent Mode** — click the mode selector dropdown in the chat input (it shows "Ask" by default) and select "Agent."
-4. **Choose your model** — in the model dropdown, select the model appropriate for your plan (GPT-5 mini on Free; GPT-5, Claude Opus 4.6, or Codex on Pro+/Enterprise).
-5. **Add context** — drag-drop relevant files into the chat, or use `#file:` references. More context = fewer wasted requests.
-6. **Write your prompt** — use the Intent + Scope + Stop Conditions formula (covered below).
+## Content exclusion is a guardrail with published gaps
 
-For teams, you can standardize behavior with a `.github/copilot-instructions.md` file that pre-seeds every Copilot session with your tech stack, coding conventions, and forbidden patterns.
+This is the claim most often mis-stated in secondary write-ups, so here is the scope in GitHub's own terms. Content exclusion is not a filesystem security boundary and cannot guarantee prevention of every form of file access. It is a guardrail for the tools GitHub controls, and it is not guaranteed to be respected by third-party MCP servers or clients. For an agent in an IDE, it prevents the agent from reaching excluded files through Copilot tools and screens identifiable file paths in commands and scripts before they run, but it might not detect indirect file access. It also does not currently apply to symbolic links or to repositories on remote filesystems.
 
-## Pricing and Premium Requests: Understanding the Cost Structure
+Two further constraints follow from the same page at [content exclusion](https://docs.github.com/en/copilot/concepts/context/content-exclusion). First, the feature is scoped to Copilot Business and Copilot Enterprise; it is configured by repository administrators, organization owners, and enterprise owners. A solo subscriber on Pro or Pro+ has no exclusion control at all, which is a real gap rather than a setting they have not found yet. Second, an indirect read — a build script that globs a directory, a generated file that inlines a config — is exactly the case the documentation declines to promise coverage for. If excluded material must never reach a model, the dependable control is not having it in the workspace the agent can reach.
 
-Copilot's premium request system is the billing mechanism you need to understand before using Agent Mode at scale — because agent tasks consume requests differently than single-turn completions.
+A separate filter is easy to conflate with this one. Copilot can suggest code matching public repositories, and whether a match is blocked or shown with matching-code detail depends on the policy on your account or organization. In the section on [references to matching public code](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-in-ides), GitHub characterises matches to public code as typically occurring in less than one percent of inline suggestions, and notes that the public-code index excludes private repositories and code hosted outside GitHub. That figure is GitHub's own description of inline completions, not a property of agent-mode edits, and it should not be carried across.
 
-In 2026, Copilot pricing tiers work as follows: **Free** plan gets 50 premium requests per month using GPT-5 mini. **Pro** at $10/month provides 300 premium requests. **Pro+** at approximately $39/month gives 1,500 premium requests plus access to all models including Claude Opus 4.6 and Codex. **Business** at $19/user/month includes 300 premium requests per user. **Enterprise** at $39/user/month provides 1,000 premium requests per user with admin controls and audit logging. Overage requests cost $0.04 each after your allocation runs out. The critical difference with Agent Mode: a single agentic task can consume 10–50 requests because the model plans, reads files, edits, checks results, and iterates in a loop. A task that looks like "one request" to you might burn 20–30 premium requests internally. This makes prompt precision — using the Intent + Scope + Stop Conditions formula — not just a quality concern but a cost management practice.
+## What a seat is actually billed for
 
-### How to Track and Limit Request Usage
+Copilot usage is now measured in GitHub AI credits, where 1 AI credit equals $0.01 USD. All individual plans, Copilot Free included, carry a monthly AI credit allowance that varies by plan, and for each paid plan that allowance is composed of fixed base credits plus a variable flex allotment. The published paid-plan allowances are:
 
-### Monitoring Usage
+| Plan | Price per month | Base credits | Flex allotment | Total monthly credits |
+|---|---|---|---|---|
+| Copilot Pro | $10 USD | 1,000 | 500 | 1,500 |
+| Copilot Pro+ | $39 USD | 3,900 | 3,100 | 7,000 |
+| Copilot Max | $100 USD | 10,000 | 10,000 | 20,000 |
 
-Check your usage at github.com/settings/copilot. The dashboard shows remaining premium requests, model breakdown, and per-day usage. Enterprise admins have org-level visibility.
+Copilot Free and Copilot Student have allowances too, but the billing page does not publish their credit amounts or say whether they split into base and flex, so they are not in the table above.
 
-To reduce waste:
-- Use Ask Mode for research; only switch to Agent for execution
-- Set explicit stop conditions in every agent prompt
-- Prefer Edit Mode for single-file changes you could specify precisely
-- Use `copilot-instructions.md` to avoid the model needing to re-learn your codebase on every session
+Included credits do not carry over: unused credits are forfeited and the allowance resets at 00:00:00 UTC on the first day of the month, regardless of your subscription billing date. Features that call a model draw on the same allowance across surfaces — chat, CLI, cloud agent, Spaces, Spark, and third-party coding agents. Agent mode is in that set, and the agent-mode page repeats the same line under every IDE tab: each prompt you enter consumes GitHub AI credits. The tables and the reset rule come from [usage-based billing for individuals](https://docs.github.com/en/copilot/concepts/billing/usage-based-billing-for-individuals).
 
-## The Coding Agent: Asynchronous PRs While You Sleep
+What is not billed is worth as much attention: code completions and next edit suggestions are not charged in AI credits and remain unlimited on all paid plans. The consequence is a budgeting fact that surprises people — the inline completion you use all day is not what erodes your allowance; the agent loop is, because a single task can involve multiple model calls as it plans, edits, reads results, and iterates. GitHub documents that multiplier as a general property of agentic features and publishes no per-task figure, so any article quoting a number of credits or requests for "a typical agent task" is estimating, not citing. This page does not.
 
-The Copilot Coding Agent is a separate, cloud-based capability that runs asynchronously via GitHub Actions — distinct from the real-time Agent Mode in your IDE. While Agent Mode runs synchronously in VS Code as you watch, the Coding Agent fires off in the cloud, works on your codebase, and returns a pull request when done. You can close your laptop and come back to a PR. The Coding Agent requires Pro+ or Enterprise plan and must be enabled by admins in enterprise settings. Once enabled, you trigger it by assigning a GitHub Issue to the Copilot assignee — or via the CLI, VS Code, or Slack integration. The agent creates a new branch, analyzes the issue, writes code, runs tests, performs CodeQL security analysis and secret scanning, and opens a PR for your review. It also supports vision models, meaning you can attach a screenshot of a bug or a Figma mockup directly to the issue and the agent will work from visual context.
+There is one live exception to the credit model. If you are a Copilot Pro or Pro+ subscriber on an existing annual plan who stayed on request-based billing after 1 June 2026, premium requests still govern, and the counting rule is narrow: for agentic features only the prompts you send count, so actions the agent takes autonomously — tool calls and the like — do not. Chat uses one premium request per prompt multiplied by the model's rate, and the page's own list for Copilot Chat in an IDE is ask, edit, agent, and plan modes. If you are not in that cohort, that page does not apply to you. The exact scope is on [copilot requests under legacy billing](https://docs.github.com/en/copilot/reference/copilot-billing/request-based-billing-legacy/copilot-requests).
 
-### Triggering the Coding Agent
+## A decision table for local versus delegated work
 
-You can kick off the Coding Agent via four surfaces:
+This table is a synthesis, not a measurement: every row restates something the linked GitHub pages say about each surface, and nothing in it was benchmarked.
 
-1. **GitHub Issue** — assign the issue to `@copilot`. The agent picks it up, creates a branch, and opens a PR.
-2. **GitHub CLI** — `gh copilot run --issue <issue-number>` for programmatic triggering.
-3. **VS Code** — right-click an issue in the GitHub Pull Requests extension and select "Assign to Copilot."
-4. **Slack** — if the GitHub Slack app is installed, mention `@github copilot` in a thread with an issue link.
+| Question to ask yourself | If yes, stay in the IDE | If yes, delegate to the cloud |
+|---|---|---|
+| Can I review this while it happens? | Yes — you can redirect mid-run, which requires being present | No — you would rather review a finished diff later |
+| How reversible is a wrong turn? | Cheap to undo; you approve commands before they run | Expensive; you want a branch and a PR as the containment |
+| Do I know what "done" means? | Roughly — you want to steer toward it | Precisely — clear acceptance criteria can be written up front |
+| Does it need my machine's state? | Yes: local services, credentials, a running stack | No — a clean environment is fine or better |
+| Does it span repositories? | No | Yes, and you accept a cross-repo session in an org's cloud sandbox |
 
-For the best results, structure your GitHub Issues with clear acceptance criteria, links to relevant files, and a single atomic task per issue. Vague issues produce vague PRs.
+One caveat on the environment choice before you delegate: the three cloud environments are not interchangeable. The Actions-based environment keeps sessions on the website and retains chat data for 28 days, while a cloud sandbox lets sessions be shared and resumed across clients and retains data for the life of the account. Cloud sandboxes also honour repository and organization firewall allowlists but do not support custom compute, Actions-specific setup steps, or self-hosted runners. Those differences are documented on [about the coding agent](https://docs.github.com/en/copilot/concepts/agents/coding-agent/about-coding-agent). GitHub also states that its initial performance testing showed cloud sandboxes completing faster on average than Actions-based sessions — that is a vendor statement about its own environments, not an independent comparison.
 
-## Configuring copilot-setup-steps.yml for the Coding Agent
+## When delegation is the right call
 
-The `copilot-setup-steps.yml` file tells the Coding Agent how to bootstrap its development environment in GitHub Actions before it starts writing code. Without it, the agent works with a bare repository and may fail on build or test steps.
+Delegate when the work is specifiable without a conversation: a scoped bug with a reproduction, a dependency bump, a test-coverage gap, a documentation update. Stay local when the work is a conversation — when you would change your mind after seeing the first diff, or when the value is in watching how the change lands. The pattern that holds up is to use the editor loop to find the shape of the fix, then hand the mechanical remainder to a cloud session with the acceptance criteria you just learned.
 
-```yaml
-# .github/copilot-setup-steps.yml
-steps:
-  - name: Install Node.js dependencies
-    run: npm ci
+If you are making that hand-off for the first time, the issue-to-pull-request mechanics — what triggers a session, how it reports back, and how to steer it with comments — are covered in the [Copilot coding agent walkthrough](/posts/github-copilot-coding-agent-guide-2026/). This page deliberately stops at the decision, because the two workflows have different review models and mixing the instructions is how people end up expecting a live approval prompt in a cloud session that does not have one.
 
-  - name: Install Python dependencies
-    run: pip install -r requirements.txt
+## Pre-flight checklist before you turn the agent loose
 
-  - name: Set up database
-    run: |
-      cp .env.example .env
-      npx prisma migrate deploy
-```
+- Confirm the policy, not the menu: check whether agent mode is enabled at the level that actually governs you, since an organization setting can be overridden by an enterprise one.
+- Write down what exclusion covers and what it does not — indirect reads, third-party MCP servers, symlinks, and remote filesystems are outside the promise.
+- Decide whether command auto-approval is on, and for whom. If you cannot answer that question, treat the approval gate as open.
+- Check the allowance before a heavy day, and remember that completions are free while agent turns are not.
 
-Key configuration principles:
-- **Keep setup fast** — every second in setup is Actions minutes consumed before the agent writes a single line of code.
-- **Use cached dependencies** — add `actions/cache` for node_modules, pip, Maven, etc.
-- **Set required environment variables** — use GitHub Secrets for API keys the agent needs to run tests.
-- **Include test commands** — the agent uses `npm test` or `pytest` to verify its own output; make sure these pass on a clean environment.
+## What changed in this revision
 
-## Prompt Engineering for Agent Mode: Intent + Scope + Stop Conditions
+This page previously described a different product surface and is corrected here rather than silently rewritten. Removed as unsupported: the claim that a typical agent task consumes 10–50 premium requests; the assertion that inline-only usage leaves 80% of Copilot's value unused; third-party adoption figures about user counts and Fortune 100 penetration; a quoted share of generated Python containing security weaknesses; cross-tool benchmark percentages; and the $0.04 per-request overage price as a general model. Corrected: chat-mode lists differ by IDE rather than forming one three-mode surface — the VS Code section documents Ask, Agent, and Plan; the JetBrains agent picker lists Agent, Ask, Plan and Edit modes alongside Copilot CLI and custom agents, with the page's note that edit mode is available only in VS Code and JetBrains IDEs; Visual Studio documents Ask and Agent only, available in version 17.14 and later; and Eclipse and Xcode document agent and plan mode — so the earlier blanket claim that Edit is not a selectable mode is wrong for two of these IDEs; billing is measured in AI credits for current plans, with premium requests surviving only as a legacy exception; and delegated cloud work is three environments rather than Actions only. The earlier statement that the coding agent ignores content exclusion is withdrawn — the documentation states the opposite for agents in the IDE, CLI, and the Copilot app, while declining to promise coverage for third-party MCP servers and indirect access.
 
-The single biggest lever for controlling both quality and cost in Agent Mode is your prompt structure. Vague prompts trigger iterative exploration that burns requests. The Intent + Scope + Stop Conditions formula eliminates guesswork.
+## What this page does not claim
 
-**Intent** — what outcome do you want? Be specific about the end state, not the process. "Add a POST /api/users endpoint that creates a user in the database and returns the created record" beats "add a user creation API."
-
-**Scope** — what can the agent touch? Specify files, directories, or layers. "Only modify files in `src/api/` and `src/models/` — don't touch frontend code" prevents the agent from making unwanted changes.
-
-**Stop Conditions** — when should the agent stop and ask you? "Stop and ask me before running any migration scripts" or "Stop if any test fails more than twice." Without stop conditions, agents can enter infinite retry loops burning premium requests.
-
-Example of a well-formed agent prompt:
-```
-Intent: Refactor the authentication middleware to support JWT tokens in addition to session cookies.
-Scope: Modify only src/middleware/auth.js, src/routes/auth.js, and related test files in __tests__/auth/
-Stop conditions: Stop and ask if you need to change the database schema. Stop if tests fail after two attempts.
-```
-
-This structure is reusable. Once you have a template your team likes, save it in a Copilot instruction snippet.
-
-## Extending Agent Mode with MCP Servers
-
-MCP (Model Context Protocol) integration is what separates Agent Mode power users from casual users. MCP lets Agent Mode connect to external data sources as first-class tools — databases, Confluence/Notion documentation, Figma design specs, CI/CD pipeline status, and more.
-
-MCP turns Agent Mode from a codebase-aware assistant into a system-aware agent. Instead of asking "what does this database schema look like," the agent can query it directly. Instead of you pasting a Jira ticket into the chat, the agent reads it from Jira's MCP server. Supported MCP integrations in 2026 include: **Databases** (PostgreSQL, MySQL via MCP JDBC adapter), **Documentation** (Confluence, Notion), **Design** (Figma via the official MCP server), **CI/CD** (GitHub Actions status, build logs), and **Monitoring** (Datadog, PagerDuty incidents). Setting up MCP in VS Code requires adding the MCP server config to your Copilot settings JSON. After that, the agent automatically discovers available tools and uses them when relevant to your task.
-
-### Setting Up a Basic MCP Server
-
-```json
-// .vscode/settings.json
-{
-  "github.copilot.chat.mcpServers": {
-    "postgres": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-postgres", "postgresql://localhost/mydb"]
-    },
-    "notion": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-notion"],
-      "env": {
-        "NOTION_API_TOKEN": "${env:NOTION_API_TOKEN}"
-      }
-    }
-  }
-}
-```
-
-Once configured, just tell Agent Mode to "check the current schema" or "read the requirements from Notion" and it will use the MCP tools automatically.
-
-## Security and Review: What You Need to Know
-
-Security is where many teams get complacent with agentic AI, and Copilot's own statistics underscore why caution matters. The key security facts for 2026: **29.1% of Copilot-generated Python code contains potential security weaknesses** requiring review, according to SecondTalent's analysis. The Coding Agent automatically runs CodeQL static analysis, secret scanning, and dependency review before creating any PR — but this is a safety net, not a replacement for human review. Critically, **the Coding Agent does NOT respect Copilot content exclusions** — even if you've excluded files via `.copilotignore`, the Coding Agent can still read and modify them when working from a GitHub Issue. This is a known limitation in 2026. For Agent Mode in VS Code, content exclusions are respected. Other security practices: always review diffs before merging Coding Agent PRs; configure branch protection rules so the agent cannot push to main directly; use `CODEOWNERS` to ensure human sign-off on security-critical paths.
-
-## Agent Mode vs Coding Agent: Decision Framework
-
-Choosing between Agent Mode (real-time, IDE-based) and the Coding Agent (async, cloud-based) comes down to your feedback loop requirements and task characteristics.
-
-**Use Agent Mode when:**
-- You need to understand what's happening as it happens (learning, debugging unknown code)
-- The task requires your input mid-way (approval gates, design decisions)
-- You want tight iteration — see a change, tweak the prompt, iterate
-- The task is exploratory ("figure out why this test is flaky")
-
-**Use the Coding Agent when:**
-- The task is well-defined enough to write clear acceptance criteria
-- You want to parallelize — kick off 5 coding agents while you work on something else
-- The task is a chore (backlog bugs, dependency updates, test coverage gaps)
-- You want an auditable PR trail with automated security scans
-
-The proven hybrid workflow: **prototype in Agent Mode** (fast, interactive, lets you course-correct), then **delegate follow-up work to the Coding Agent** (write the spec as a GitHub Issue, let it implement and test while you move on). Review the PR, merge, repeat.
-
-## Copilot Agent Mode vs Cursor vs Claude Code: How They Compare
-
-The agentic coding tool landscape in 2026 has three major players, each with a distinct positioning — and the right choice depends on your team's existing workflow.
-
-**GitHub Copilot Agent Mode** ($10–39/mo) is the obvious choice for teams already in the GitHub ecosystem. Native integration with Issues, Actions, and PRs means zero workflow overhead. The Coding Agent is the only tool that natively fires from a GitHub Issue and returns a PR without leaving GitHub. On SWE-bench Verified (March 2026), GPT-5.3-Codex reaches 74.9% and Claude Opus 4.6 hits ~72%. Copilot Business at $19/user/month is the most cost-effective option for full-time developers on teams.
-
-**Cursor** ($20/mo) is the IDE-native choice for developers who want fast completions integrated into their flow. It's model-flexible (supports Claude Opus 4.6, GPT-5, and others) and excels at daily-driver tasks with tight feedback loops. Best for individual developers who don't need GitHub's collaboration infrastructure.
-
-**Claude Code** ($50–150/mo, API-priced) is the power tool for large legacy codebases requiring 200K+ token context. It's a CLI tool — no IDE — which suits teams comfortable working in the terminal. The API pricing means costs scale with usage, which can get expensive for heavy users.
-
-| Tool | Best For | Pricing | SWE-bench Score |
-|------|----------|---------|-----------------|
-| Copilot Agent Mode | GitHub-native teams | $10–39/mo | 74.9% (Codex) |
-| Cursor | Daily-driver IDE work | $20/mo | ~68–70% |
-| Claude Code | Large legacy codebases | $50–150/mo | ~72% |
-
-## Troubleshooting Common Agent Mode Issues
-
-**Agent Mode option not appearing in Copilot Chat:** Ensure you're on GitHub Copilot Chat extension version 0.22+. Check that your Copilot subscription is active at github.com/settings/copilot. Agent Mode requires an active Copilot subscription — Free tier supports it with GPT-5 mini.
-
-**Agent running infinitely without completing:** You didn't specify stop conditions. Add explicit stop conditions to your prompt. Also check if the agent is hitting a linter or test error it can't resolve — if so, the task scope may be too large. Break it into smaller subtasks.
-
-**Premium requests depleting too fast:** Audit which tasks you're using Agent Mode for. Switch to Edit Mode for single-file changes and Ask Mode for research. Review your `copilot-instructions.md` — if it's not set up, the agent spends requests re-learning your stack on every session.
-
-**Coding Agent PR failing CI:** Check that `copilot-setup-steps.yml` installs all dependencies and that your test commands work on a clean environment. Hardcoded environment variables that exist on your machine but not in Actions are a common cause.
-
-**Content exclusions not respected by Coding Agent:** This is a known 2026 limitation. The Coding Agent cannot honor `.copilotignore` settings. Workaround: use branch protection rules and CODEOWNERS to gate merges on sensitive paths, and review all Coding Agent PRs before merging.
-
-## FAQ
-
-**What is GitHub Copilot Agent Mode and how is it different from regular Copilot?**
-Agent Mode is an execution mode in Copilot Chat that allows Copilot to autonomously plan and execute multi-step tasks — reading files, editing code across your entire codebase, and running terminal commands — without step-by-step instructions. Regular Copilot inline completion only suggests code at the cursor; Agent Mode acts on the codebase as a whole.
-
-**Do I need a paid plan to use GitHub Copilot Agent Mode?**
-No. Agent Mode is available on the Free plan using GPT-5 mini, with 50 premium requests per month. Paid plans (Pro at $10/mo, Pro+ at $39/mo) give you more requests and access to more powerful models like Claude Opus 4.6 and GPT-5.3-Codex.
-
-**What is the difference between Copilot Agent Mode and the Copilot Coding Agent?**
-Agent Mode runs synchronously in your IDE (VS Code, JetBrains) in real time as you watch. The Coding Agent runs asynchronously in GitHub Actions — you assign it a GitHub Issue, it works in the cloud, and returns a PR. Agent Mode is for interactive work; the Coding Agent is for delegated, fire-and-forget tasks.
-
-**How much does Copilot Agent Mode cost per task?**
-A typical agent task consumes 10–50 premium requests depending on complexity. Premium requests are included in your plan (50 on Free, 300 on Pro, 1,500 on Pro+) and cost $0.04 each after your allocation runs out. Using the Intent + Scope + Stop Conditions prompt formula significantly reduces request consumption.
-
-**Is it safe to let Copilot Agent Mode run terminal commands automatically?**
-Agent Mode will prompt you before running terminal commands by default — you can configure this. For sensitive operations, always set stop conditions in your prompt. For the Coding Agent (cloud-based), commands run in the GitHub Actions sandbox with your configured environment but not with production system access.
+No agent session was run and no credits were spent to produce this page, so there is no measurement of per-task cost, no timing comparison, and no test of whether an approval gate can be bypassed in a given configuration. All evidence is first-party GitHub documentation checked on 2026-12-23, listed above by section. Business and Enterprise per-seat credit allowances are not stated on the billing page used here and are therefore not asserted. Menu paths and mode-selector wording change between releases and editor versions, so the directions above describe the control rather than a pixel position. Where the documentation is inconsistent — three modes in the VS Code section, four chat modes alongside Copilot CLI and custom agents in the JetBrains picker, two in Visual Studio (Ask and Agent) and two in Eclipse and Xcode (agent and plan), and a four-mode list in the legacy billing reference — each wording is reported against the IDE it describes instead of being flattened into one product truth.
