@@ -1,0 +1,146 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Atomic Append on RockB</title><link>https://baeseokjae.github.io/tags/atomic-append/</link><description>Recent content in Atomic Append on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Wed, 23 Dec 2026 06:59:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/atomic-append/index.xml" rel="self" type="application/rss+xml"/><item><title>Interleaved Trace Rows: Why an Agent's JSONL Log Loses Lines Nobody Noticed Dropping (2026)</title><link>https://baeseokjae.github.io/posts/agent-jsonl-interleaved-rows-2026/</link><pubDate>Wed, 23 Dec 2026 06:58:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-jsonl-interleaved-rows-2026/</guid><description>A fixture on one Linux host with 4 writers x 2,000 records: json.dump to an append handle with write_through=True and no per-record flush produced 14-36 malformed lines out of 8,000 in all eight trials, including records spliced inside another record&amp;#39;s pad field, while json.dumps plus one write, one os.write per record, and a single-writer control produced zero; flock around json.dump did not help because the lock ends before the 8 KiB binary buffer is flushed.</description><content:encoded><![CDATA[<p>A supervisor and its worker both write step records to <code>runs/agent.jsonl</code>. Each opens the file with <code>open(path, &quot;a&quot;)</code>, which on Linux means <code>O_APPEND</code>, so each <code>write()</code> lands at the current end of the file. Nothing crashes. The run finishes, the file is 1.3 MB, and the trace looks fine: every line that is there parses. The trace is short by a few dozen records, and the ones that are missing were the interesting ones — the error path, the retry, the step where the tool call failed.</p>
+<p>This article is about that specific failure: two or more processes appending records to one <code>.jsonl</code> file, where the file is the right file and the bytes are complete, but the records are not units. <code>O_APPEND</code> makes a <code>write()</code> call land at end-of-file. It does not make a record land as one <code>write()</code> call. When one record reaches the descriptor as several small writes, a second writer&rsquo;s flush can fall between them, and the result is a line holding two records and a second line holding the tail of the first.</p>
+<h2 id="the-short-version-with-numbers">The short version, with numbers</h2>
+<p>A fixture on one Linux host (aarch64, kernel 7.0.0-1020-oracle, CPython 3.12.3, ext4 on <code>/dev/sda1</code>, 2 vCPU) ran 4 writer processes against one file, 2,000 tagged records each, and then read the file after every writer had exited:</p>
+<table>
+	<thead>
+			<tr>
+					<th>arm (4 writers x 2,000 records, 100 B padding)</th>
+					<th>trials</th>
+					<th>records parsed / expected</th>
+					<th>malformed lines</th>
+					<th>spliced</th>
+					<th>fragments</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>json.dump</code>, <code>write_through=True</code>, no per-record flush</td>
+					<td>3</td>
+					<td>7,982 / 7,970 / 7,986 of 8,000</td>
+					<td>18 / 30 / 14</td>
+					<td>3 / 3 / 3</td>
+					<td>15 / 27 / 11</td>
+			</tr>
+			<tr>
+					<td><code>json.dump</code> + <code>flush()</code> after each record</td>
+					<td>3</td>
+					<td>8,000 of 8,000, all three</td>
+					<td>0</td>
+					<td>0</td>
+					<td>0</td>
+			</tr>
+			<tr>
+					<td><code>json.dumps</code> + one <code>write()</code> + <code>flush()</code></td>
+					<td>3</td>
+					<td>8,000 of 8,000, all three</td>
+					<td>0</td>
+					<td>0</td>
+					<td>0</td>
+			</tr>
+			<tr>
+					<td>one <code>os.write()</code> per record on <code>O_APPEND</code></td>
+					<td>3</td>
+					<td>8,000 of 8,000, all three</td>
+					<td>0</td>
+					<td>0</td>
+					<td>0</td>
+			</tr>
+			<tr>
+					<td><code>flock(LOCK_EX)</code> around <code>json.dump</code></td>
+					<td>3</td>
+					<td>7,992 / 7,992 / 7,990 of 8,000</td>
+					<td>8 / 8 / 10</td>
+					<td>3 / 3 / 3</td>
+					<td>5 / 5 / 7</td>
+			</tr>
+			<tr>
+					<td>single writer control</td>
+					<td>1</td>
+					<td>2,000 of 2,000</td>
+					<td>0</td>
+					<td>0</td>
+					<td>0</td>
+			</tr>
+	</tbody>
+</table>
+<p>A second capture run of the same tearing shape added five more trials with the same 4 x 2,000 x 100 B configuration, keeping the full row for each: 27, 34, 36, 24 and 23 malformed lines, with 7,973 / 7,966 / 7,964 / 7,976 / 7,977 records parsed of 8,000. Across the eight trials of that shape the range is 14 to 36 malformed lines, or 0.2% to 0.5% of records.</p>
+<p>The loss is small — which is why it survives review. It is also not random: the records that vanish are the ones that happened to straddle a flush of the writer&rsquo;s binary buffer while another writer was appending.</p>
+<h2 id="why-an-append-mode-record-is-not-a-unit">Why an append-mode record is not a unit</h2>
+<p><code>open(2)</code> documents <code>O_APPEND</code> as an offset rule: &ldquo;The file is opened in append mode. Before each write(2), the file offset is positioned at the end of the file, as if with lseek(2). The modification of the file offset and the write operation are performed as a single atomic step.&rdquo; (<a href="https://man7.org/linux/man-pages/man2/open.2.html">man7.org open(2)</a>). Every sentence in that clause is about a <code>write()</code> call. None of it says anything about how many <code>write()</code> calls your serializer needs, or that two calls from the same record are adjacent in the file.</p>
+<p>That is the whole bug. <code>json.dump(obj, f)</code> is documented as writing a &ldquo;JSON formatted stream to fp&rdquo; (<a href="https://docs.python.org/3/library/json.html#json.dump">json.dump — json module</a>): it does not serialize to memory and hand you a string, it walks the object and calls <code>f.write()</code> for each token — the opening brace, each key, each colon, each value, each comma.</p>
+<p>The arm that tore in this fixture opens the file in text mode and then calls <code>f.reconfigure(write_through=True)</code>, which makes the text layer hand every one of those fragments straight down, without a text buffer. A record still is not one write, because the layer underneath is buffered: <code>open()</code> wraps the buffered binary object inside the text wrapper (<a href="https://docs.python.org/3/library/io.html">io — Core tools for working with streams</a>), and that binary buffer held 8,192 bytes on this host (<code>io.DEFAULT_BUFFER_SIZE</code>, read at run time). Fragments accumulate there and reach the descriptor when the buffer fills or the handle closes, so the boundary that cuts a record in half is the binary buffer&rsquo;s boundary, not the text buffer&rsquo;s.</p>
+<p>The shape most code actually uses — the default buffered text handle with no per-record flush — was not measured here; the only buffered arm in this fixture calls <code>flush()</code> after every record and lost nothing in three trials. What the numbers below establish is narrower and still useful: a <code>json.dump</code> record is a stream of fragments, and no amount of text-layer unbuffering turns that stream into a unit.</p>
+<p><code>strace -e trace=write</code> on this host counts it directly, 20 records per shape, and <code>counts.py</code> in the evidence directory regenerates the whole table:</p>
+<table>
+	<thead>
+			<tr>
+					<th>record size (bytes)</th>
+					<th><code>json.dump</code>, <code>write_through=True</code>, no <code>flush()</code></th>
+					<th><code>json.dump</code> + <code>flush()</code> per record</th>
+					<th><code>json.dumps</code> + one <code>write()</code></th>
+					<th>one <code>os.write()</code></th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>35 (pad 0)</td>
+					<td>1 write for 20 records</td>
+					<td>20</td>
+					<td>20</td>
+					<td>20</td>
+			</tr>
+			<tr>
+					<td>135 (pad 100)</td>
+					<td>1 write for 20 records</td>
+					<td>20</td>
+					<td>20</td>
+					<td>20</td>
+			</tr>
+			<tr>
+					<td>4,035 (pad 4,000)</td>
+					<td>20</td>
+					<td>20</td>
+					<td>20</td>
+					<td>20</td>
+			</tr>
+			<tr>
+					<td>20,035 (pad 20,000)</td>
+					<td>41 (2.05 per record)</td>
+					<td>60 (3.0 per record)</td>
+					<td>20 (1.0)</td>
+					<td>20 (1.0)</td>
+			</tr>
+	</tbody>
+</table>
+<p>Two things fall out of that table. First, with no per-record flush, twenty small records produced one write call in total — they were still sitting in the binary buffer when the handle closed, so nothing about them was aligned to anything. Second, even with <code>flush()</code> after every record, a 20 KB record still reaches the descriptor as three <code>write()</code> calls. Flushing per record is not the same promise as writing per record. Only <code>json.dumps</code> plus one write, or a single <code>os.write()</code> of the encoded line, gives you exactly one call per record.</p>
+<h2 id="what-a-tear-looks-like">What a tear looks like</h2>
+<p>These are two real lines from the capture run, trimmed in the middle of the padding and in the digits of the timestamp. The first is one line of 191 bytes at offset 4,035 of trial 4: the front of writer <code>w1</code>&rsquo;s 26th record, cut right after its <code>&quot;pad&quot;: </code> key, with writer <code>w0</code>&rsquo;s first record written whole into the space where <code>w1</code>&rsquo;s pad string should be.</p>
+<pre tabindex="0"><code>{&#34;tag&#34;: &#34;w1&#34;, &#34;seq&#34;: 25, &#34;pad&#34;: {&#34;tag&#34;: &#34;w0&#34;, &#34;seq&#34;: 0, &#34;pad&#34;: &#34;xxx…&#34;, &#34;ts&#34;: 1798…}
+</code></pre><p>The second is 164 bytes at offset 667,166 of trial 1, and it begins like a normal record but parses as nothing: the separator after <code>&quot;pad&quot;</code> is duplicated, so the key is followed by <code>: : </code> and the rest of the line is a pad value with no key in front of it.</p>
+<pre tabindex="0"><code>{&#34;tag&#34;: &#34;w3&#34;, &#34;seq&#34;: 900, &#34;pad&#34;: : &#34;xxx…&#34;, &#34;ts&#34;: 1798…}
+</code></pre><p>Both fail <code>json.loads</code>, and both are one line each, so a loader that does <code>json.loads</code> per line inside a <code>try</code> and <code>continue</code>s on exception drops them, increments no counter, and returns a trace that is at least two records short and perfectly shaped.</p>
+<p>The two halves of a cut record are not written next to each other, which is why the damage is not repairable by a smarter parser: the truncated writer keeps filling its binary buffer with the records that follow, and the remainder of the cut record reaches the file only at that writer&rsquo;s next flush, with other writers&rsquo; complete records in between. One half carries the tag and the sequence number, the other carries the timestamp and the closing brace, and nothing in the file says the two belong together.</p>
+<p><code>flock</code> is the arm that surprises people. Locking <code>LOCK_EX</code> around <code>json.dump</code> serialized the writers and still left 8, 8 and 10 malformed lines. The lock protects the critical section, but the bytes written inside that section may still be in the binary buffer when the lock is released; the flush happens later, when the buffer fills, which is inside a different record&rsquo;s critical section. A lock around writes that do not reach the file does not lock the file.</p>
+<h2 id="the-readers-half-a-partial-line-is-not-corruption">The reader&rsquo;s half: a partial line is not corruption</h2>
+<p>The writer-side tear and the reader-side race look alike in a log and are different bugs. A tailer that reads at end-of-file can catch a line before its newline has been written. That is not a malformed file; it is a truncated read, and it resolves on the next poll.</p>
+<p>A separate probe ran the same 4-writer x 2,000-record load with a tailer polling the file throughout. With one write per record — a shape that leaves the file intact — two trials ended with 0 malformed lines on disk while the tailer recorded 3 and 1 reads whose last bytes had no newline yet. Those partial reads were real observations of a healthy file mid-append. In the same probe, the <code>json.dump</code> arm happened not to tear in its two trials (0 malformed), so that probe supports only the reader-side half; the tear itself is the eight-of-eight result above.</p>
+<p>The practical rule follows from the two shapes: a fragment with no trailing newline at read time is a read boundary, and the same bytes are complete on the next poll. A line that holds <code>{&quot;tag&quot;</code> twice, or a line that ends mid-field, is a file that is already wrong and will stay wrong.</p>
+<h2 id="detecting-it-instead-of-skipping-it">Detecting it instead of skipping it</h2>
+<p>Three checks make the failure loud, and each one is cheap enough to run in production:</p>
+<ol>
+<li>Count what you expect. Every writer should log its own final count, and the loader should compare the parsed total against the sum it was told to expect. In the fixture the gap was 14 to 36 records out of 8,000 — invisible to any per-line validator, obvious to a count.</li>
+<li>Count per tag. Each malformed line removes at least one record from one writer&rsquo;s sequence. Grouping parsed records by <code>tag</code> and comparing against the per-writer total localises the loss to the writer that was flushing at that moment, and the missing <code>seq</code> values are contiguous.</li>
+<li>Fail on the malformed line, not past it. Emit the byte offset and the first 200 bytes of the offending line, then stop or open a quarantine file. A loader that skips silently is the mechanism by which a corrupt trace becomes a clean-looking report.</li>
+</ol>
+<p>A reader that must be tolerant of a tailer&rsquo;s partial read can distinguish the two cases from the byte itself: if the record has no trailing newline at the moment of reading and a later poll completes it with valid JSON, the file is fine. If the line parses as invalid JSON and never becomes valid, it is a tear and the run it describes is incomplete.</p>
+<h2 id="the-writer-fix-in-order-of-strength">The writer fix, in order of strength</h2>
+<p>The strongest fix is one <code>write()</code> per record. <code>os.write(fd, line.encode())</code> on a descriptor opened with <code>O_APPEND</code> produced zero malformed lines across three trials, and it is exactly one syscall per record at every padding size measured here. <code>json.dumps(obj) + &quot;\n&quot;</code> followed by a single <code>write()</code> and <code>flush()</code> behaved the same on this fixture, but note the table above: at 20 KB per record the <code>json.dump</code> + <code>flush()</code> variant still split the record into three calls, so the guarantee comes from serializing first and writing once, not from the <code>flush()</code>.</p>
+<p>Two weaker options are worth naming because they are common. Per-writer files (<code>agent.{pid}.jsonl</code>, merged by the reader) remove the contention entirely and cost a merge step. A <code>flock</code> around a handle that is not flushed inside the lock does not work — measured here, three trials, 8 to 10 malformed lines each.</p>
+<p><code>O_APPEND</code> writes are atomic with respect to the file offset on a local filesystem, which is what makes the single-write fix hold. That is a local-file guarantee. NFS and SMB clients, and container overlay filesystems under some mount configurations, implement append semantics differently, and nothing in these measurements covers them; the syscall count per record is what to check on those mounts before assuming either behaviour. The same caution applies to <code>writev</code>, which is one call but not necessarily one atomic append everywhere.</p>
+<h2 id="what-this-does-and-does-not-say">What this does and does not say</h2>
+<p>The measurements are a local author verification on one host, one filesystem and one Python build; the fixture scripts, the raw per-arm rows, the capture rows with their sample lines and the syscall counts are kept in this repository&rsquo;s <code>research/evidence/agent-jsonl-interleaved-rows-2026/</code> directory and are not offered as a reader download. The tables above print every number the article uses, and the checks are reproducible with <code>strace -e trace=write</code> and a JSONL file of your own in a few minutes. No search-volume or adoption figure is asserted.</p>
+<p>The scope boundary is the record size, the writer count and the buffering of the shape that tore: 35 B to 20 KB records, 1, 2 and 4 writers on one ext4 mount, and a text handle with <code>write_through=True</code> and no per-record flush. The default-buffered text handle with no flush was not measured, so this article does not claim a rate for it. Nothing here measures a case where the reader is a network client, and nothing asserts a loss rate for a production workload — the fixture ran 8,000 records in about 0.15 s, far faster than a real agent writes, and a slower writer produces fewer boundary collisions, not zero.</p>
+<p>If your agent&rsquo;s trace file is shorter than the count its writers reported and every line in it parses, you are not looking at a mystery. You are looking at a record that was never one write.</p>
+<p>Related: <a href="/posts/agent-log-rotation-open-fd-2026/">why a log stays alive after rotation</a>, <a href="/posts/agent-memory-disk-full-partial-write-2026/">what a full disk does to a partial write</a>, <a href="/posts/agent-tool-result-truncation-loss-2026/">what a harness truncating a tool result hides</a>, and <a href="/posts/local-agent-turn-time-budget-2026/">the per-turn time budget that decides how often you flush</a>.</p>
+]]></content:encoded></item></channel></rss>
