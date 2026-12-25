@@ -1,0 +1,178 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Python Bytecode Cache on RockB</title><link>https://baeseokjae.github.io/tags/python-bytecode-cache/</link><description>Recent content in Python Bytecode Cache on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Wed, 23 Dec 2026 01:10:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/python-bytecode-cache/index.xml" rel="self" type="application/rss+xml"/><item><title>Edited Twice in the Same Second: When Your Agent's Second Change Never Reaches the Build (2026)</title><link>https://baeseokjae.github.io/posts/agent-same-second-edit-stale-artifact-2026/</link><pubDate>Wed, 23 Dec 2026 00:36:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-same-second-edit-stale-artifact-2026/</guid><description>A stdlib-only probe on one Linux host with CPython 3.12.3: a second edit that kept the byte length and landed in the same second left the .pyc byte-identical and the interpreter printing the pre-edit value, 3 of 3 repeats. GNU make 4.3 rebuilt both same-second edits because it compares nanoseconds; its exposure is equal or older mtimes, where eight preserve-mode restores left the target stale and &amp;#39;up to date&amp;#39;. git reported the same edit that the bytecode cache ignores.</description><content:encoded><![CDATA[<p>An agent patches a file, re-reads its own output, decides the wording is wrong, and writes again. Both writes land inside one wall-clock second, and the second write keeps the byte length: <code>VALUE = 1</code> becomes <code>VALUE = 2</code>. Every check the agent can run agrees with the agent. The sha256 changed from <code>e13df8c4…</code> to <code>3da6c4b3…</code>, the diff shows one line, and the file reads back as edited. Then the next command imports the module and prints <code>1</code>.</p>
+<p>That is the recorded arm, three times out of three, on CPython 3.12.3 with its default timestamp bytecode cache. The bytecode file was byte-identical before and after the second write in all three repeats — 164 bytes, sha256 <code>0a35e004…</code> in the first repeat and a different value in the other two, because each fresh compile stamped its own second — and every header kept the source mtime it had been built with (<code>1797985318</code> in the first repeat, <code>1797985319</code> in the other two) and the same source size, <code>10</code>, across an edit that had changed the bytes.</p>
+<p>The direct answer: a build or a cache answers one of two questions about an input, and neither is &ldquo;are these the bytes I compiled&rdquo;. CPython&rsquo;s timestamp <code>.pyc</code> asks whether <code>(mtime truncated to whole seconds, size)</code> still equals what it stamped. <code>make</code> asks whether the prerequisite&rsquo;s mtime is strictly newer than the target&rsquo;s. Where the key is a pair, an in-place rewrite that preserves size inside one second is invisible; where the decision is an ordering, a restore that installs older content with an older timestamp is invisible. Both failures are silent, and both leave the agent&rsquo;s own content check green.</p>
+<h2 id="the-question-each-consumer-asks">The question each consumer asks</h2>
+<table>
+	<thead>
+			<tr>
+					<th>Consumer</th>
+					<th>What it stores</th>
+					<th>How it compares</th>
+					<th>What it misses</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>CPython timestamp <code>.pyc</code> (default)</td>
+					<td>source mtime as a 32-bit whole-second value, source size as 32 bits</td>
+					<td>equality</td>
+					<td>a same-second edit that keeps the size</td>
+			</tr>
+			<tr>
+					<td>CPython hash <code>.pyc</code> (PEP 552, opt-in)</td>
+					<td>8 bytes of the source hash</td>
+					<td>equality</td>
+					<td>nothing by timestamp; needs a non-default compile mode</td>
+			</tr>
+			<tr>
+					<td>GNU make 4.3 (measured here)</td>
+					<td>nothing; it stats both files each run</td>
+					<td>strict ordering: prerequisite newer than target</td>
+					<td>an input whose mtime is equal to or older than the target</td>
+			</tr>
+			<tr>
+					<td>git index</td>
+					<td>mtime seconds, mtime nanoseconds, size, inode, then the blob hash</td>
+					<td>stat as a fast path, content hash when the stat data differs</td>
+					<td>nothing in this probe; it reported the edit</td>
+			</tr>
+	</tbody>
+</table>
+<p>The two bytecode rows are one file format with a flag, which is why the failure is a contract of the format rather than an accident of the filesystem. PEP 552 describes it plainly: &ldquo;If the bit field is 0, the pyc is a traditional timestamp-based pyc. I.e., the third and forth words will be the timestamp and file size respectively, and invalidation will be done by comparing the metadata of the source file with that in the header&rdquo; (<a href="https://peps.python.org/pep-0552/">PEP 552</a>).</p>
+<h2 id="inside-the-pyc-header">Inside the pyc header</h2>
+<p>The header is 16 bytes on this interpreter. The first four are the magic number, which the probe read as <code>168627659</code>; the next four are the flags field, <code>0</code> for every timestamp pyc it built. Bytes 8 through 11 are the source mtime truncated to 32 bits and bytes 12 through 15 are the source size; in the first A1 repeat those read <code>1797985318</code> and <code>10</code>, while the other two repeats stamped <code>1797985319</code>. The hash-mode arm wrote flags <code>3</code> and put an 8-byte source hash in the same slots instead, <code>11c7692aebc37b82</code> before the edit and <code>aae7b6596cc4e7ce</code> after.</p>
+<p>Two consequences follow from the layout, and both were measured rather than assumed. A whole-second value cannot distinguish two writes inside one second, and a 32-bit size cannot distinguish two writes of equal length — so the miss needs both conditions, and either one escaping is enough to save the build. The Python documentation also names the default: <code>invalidation_mode</code> is <code>CHECKED_HASH</code> if <code>SOURCE_DATE_EPOCH</code> is set, &ldquo;otherwise the default is <code>PycInvalidationMode.TIMESTAMP</code>&rdquo; (<a href="https://docs.python.org/3/library/py_compile.html">py_compile</a>). A harness that never sets <code>SOURCE_DATE_EPOCH</code> gets the timestamp contract on every run.</p>
+<h2 id="what-closes-the-gap-and-what-only-looks-like-it">What closes the gap, and what only looks like it</h2>
+<p>Five arms, three repeats each, one 10-byte module. The edit is the same in the first, second and fourth arms — a new value, same length, same second — so the difference in outcome is the mechanism, not the edit.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Arm</th>
+					<th>What changed</th>
+					<th>Child printed after the edit</th>
+					<th><code>.pyc</code> afterwards</th>
+					<th>Repeats</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>A1</td>
+					<td>same-second edit, size unchanged</td>
+					<td><code>1</code></td>
+					<td>byte-identical, same header</td>
+					<td>3/3</td>
+			</tr>
+			<tr>
+					<td>A2</td>
+					<td>same edit, 1.10 s gap</td>
+					<td><code>2</code></td>
+					<td>rewritten</td>
+					<td>3/3</td>
+			</tr>
+			<tr>
+					<td>A3</td>
+					<td>same-second edit, size 10 → 11</td>
+					<td><code>22</code></td>
+					<td>rewritten</td>
+					<td>3/3</td>
+			</tr>
+			<tr>
+					<td>A4</td>
+					<td><code>CHECKED_HASH</code> pyc, built via the API</td>
+					<td><code>2</code></td>
+					<td>rewritten, flags <code>3</code></td>
+					<td>3/3</td>
+			</tr>
+			<tr>
+					<td>A5</td>
+					<td><code>PYTHONPYCACHEPREFIX</code> set</td>
+					<td><code>1</code>, <code>1</code>, <code>1</code></td>
+					<td>relocated, same verdict</td>
+					<td>3/3</td>
+			</tr>
+	</tbody>
+</table>
+<p>A3 is the cheapest fix and it is not a fix: adding a byte makes the size field differ, so the cache invalidates by luck. A2 is the same luck on a different axis — a clock tick between the writes. A5 is worth recording because relocating the cache looks like isolating it: the prefixed <code>.pyc</code> was found under the prefix on every repeat, and the second and third imports still printed the old value, because the prefix changes where the file lives, not what it is compared against.</p>
+<p>A4 is the only arm that closes the gap by design, and it carries a cost worth stating: it is a non-default compile mode, and it cannot be reached from the module CLI. An early attempt at <code>python -m py_compile --invalidation-mode checked-hash</code> failed with <code>unrecognized arguments</code> on this interpreter, which is consistent with the documentation listing the option on <code>py_compile.compile()</code> and <code>compileall</code> rather than on the command line. The recorded arm therefore calls <code>py_compile.compile(..., invalidation_mode=PycInvalidationMode.CHECKED_HASH)</code> from Python.</p>
+<h2 id="the-correction-make-is-not-whole-second-here">The correction: make is not whole-second here</h2>
+<p>The planning selection expected the same-second edit to fool <code>make</code> as well. On this host it did not, and the article should say so before it says anything else about make. A two-rule Makefile (<code>out.txt: src.txt</code>, recipe <code>cp</code>) was built, then the source was edited twice inside one second. Both edits rebuilt the target, three times out of three. In all three repeats the second edit shared its second with the first edit&rsquo;s mtime, and in two of the three the first edit shared its second with the target&rsquo;s own mtime — and still rebuilt, because GNU make 4.3 compares nanosecond mtimes. <code>make -B</code> rebuilt as well, which is expected and was recorded as the one-repeat control.</p>
+<p>So &ldquo;same second&rdquo; is not make&rsquo;s unit. Its real exposure is content-blindness plus a strict ordering: an input is rebuilt only when its timestamp is strictly later than the target&rsquo;s, which means any input whose mtime is equal to or older than the target is declared current no matter what it contains.</p>
+<p>Two arms isolate that. In the first, the source was edited and then given the target&rsquo;s exact mtime with <code>touch -r</code> (a forced command, labelled as such in the record). <code>make</code> answered <code>make: 'out.txt' is up to date.</code> in all three repeats while the source sha256 (<code>27dd8ed4…</code>) differed from the target&rsquo;s (<code>2c8b08da…</code>). In the second, an older file was copied over the source with <code>cp -p</code>, carrying its own mtime of <code>1577836800</code>. <code>make</code> again answered &ldquo;up to date&rdquo; in all three repeats; the source read <code>zero</code> and the target still held <code>one</code>.</p>
+<h2 id="restores-eight-stale-targets-eight-recompiles">Restores: eight stale targets, eight recompiles</h2>
+<p>The second arm is the shape a rollback takes. <code>cp -p</code>, <code>rsync -a</code>, <code>tar -xp</code> and <code>unzip</code> all preserve or restore the archived timestamp, so restoring an older revision puts older content on disk with an older mtime — and any consumer that asks &ldquo;is the input newer than the output&rdquo; concludes nothing happened.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Restore</th>
+					<th>make verdict</th>
+					<th>make target</th>
+					<th>make source</th>
+					<th>bytecode verdict</th>
+					<th>child</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>cp -p</code></td>
+					<td>up to date</td>
+					<td><code>one</code></td>
+					<td><code>zero</code></td>
+					<td>recompiled</td>
+					<td><code>9</code></td>
+			</tr>
+			<tr>
+					<td><code>rsync -a</code></td>
+					<td>up to date</td>
+					<td><code>one</code></td>
+					<td><code>zero</code></td>
+					<td>recompiled</td>
+					<td><code>9</code></td>
+			</tr>
+			<tr>
+					<td><code>tar -xp</code></td>
+					<td>up to date</td>
+					<td><code>one</code></td>
+					<td><code>zero</code></td>
+					<td>recompiled</td>
+					<td><code>9</code></td>
+			</tr>
+			<tr>
+					<td><code>unzip</code></td>
+					<td>up to date</td>
+					<td><code>one</code></td>
+					<td><code>zero</code></td>
+					<td>recompiled</td>
+					<td><code>9</code></td>
+			</tr>
+	</tbody>
+</table>
+<p>Each row ran twice: eight make cells and eight bytecode cells, and every cell agreed. The restored file&rsquo;s mtime was <code>1591012800</code> and the target&rsquo;s was in the <code>17979853xx</code> range, so the source was older by about six and a half years in every cell (<code>1591012800</code> is 2020-06-01T12:00Z, the targets are 2026-12-23T00:22Z). The zip arm is a construction rather than a natural restore — only <code>unzip</code> is installed on the host, not <code>zip</code> — so the archive was written with Python&rsquo;s <code>zipfile</code> and an explicit 2020 timestamp, and the record labels it that way.</p>
+<p>The bytecode column is the interesting one, because it survives this direction. A timestamp <code>.pyc</code> tests equality, not order: an mtime that is older than the stamped value is simply not equal, so the cache invalidates and the new value (<code>9</code>) ran in all eight cells. Ordering consumers fail on restores; equality consumers fail on same-second rewrites. Neither contract is safe in both directions.</p>
+<p>There is one restore that does fool the interpreter, and it is the one that reproduces the exact pair. Writing two different ten-byte variants inside one second and then forcing the source&rsquo;s mtime back to the value stamped in the header left the <code>.pyc</code> unchanged and the child printing <code>1</code>, twice out of two. That arm needed <code>touch</code> to set the timestamp to a specific value, so it is a crafted case rather than something an ordinary <code>cp -p</code> produces — but an archive that stores whole-second mtimes and a working tree that was compiled in an earlier run can produce it without anyone choosing to.</p>
+<h2 id="git-reports-the-edit-that-the-cache-ignores">git reports the edit that the cache ignores</h2>
+<p>The contrast arm runs the same edit — <code>VALUE = 1</code> to <code>VALUE = 2</code>, same length, same second — inside a fresh repository. <code>git status --porcelain</code> printed <code>M m.py</code> in all three repeats, and <code>git diff -U0</code> printed the real hunk, <code>-VALUE = 1</code> over <code>+VALUE = 2</code>. <code>git ls-files --debug</code> showed why the stat fast path did not save git from itself: the index entry carried mtime <code>1797985335:134384381</code>, and the edited file&rsquo;s mtime was <code>1797985335152877180</code> — same second, different nanoseconds, so the stat data differed and git hashed the blob instead of trusting it.</p>
+<p>That is the documented split. The index format stores &ldquo;32-bit mtime seconds&rdquo;, &ldquo;32-bit mtime nanosecond fractions&rdquo; and &ldquo;32-bit file size&rdquo; (<a href="https://git-scm.com/docs/index-format">git index format</a>), and <code>git update-index --refresh</code> is described as re-matching &ldquo;the stat information of a file with the index&rdquo; without calculating a new hash (<a href="https://git-scm.com/docs/git-update-index">git-update-index</a>). Stat data is a fast path over content, not a substitute for it.</p>
+<p>One limitation belongs here rather than in a footnote: this probe changed the nanoseconds as well as the bytes, so it does not test what git does when every stat field is identical. It is evidence that git noticed this edit, not evidence that git hashes on every read. The practical point stands either way — a clean or dirty status tells you what git believes about the working tree, and nothing at all about whether a build downstream of it ran. A green diff and a current artifact are different claims.</p>
+<h2 id="a-probe-for-your-own-toolchain">A probe for your own toolchain</h2>
+<p>Three commands answer which contract your stack uses. Run them in a scratch directory, not in a repository you care about.</p>
+<ol>
+<li>Read the header of the bytecode file. After importing a module once, the interpreter writes <code>__pycache__/m.cpython-312.pyc</code>; bytes 0 to 3 are the magic, 4 to 7 the flags, and if the flags field is <code>0</code>, bytes 8 to 11 are the source mtime and bytes 12 to 15 the source size, both as unsigned 32-bit little-endian integers. <code>struct.unpack(&quot;&lt;III&quot;, data[4:16])</code> on the first 16 bytes gives you flags, mtime and size in one line. A flags value of <code>1</code> or <code>3</code> means a hash pyc and the last eight bytes of the header are a source hash.</li>
+<li>Compare those three numbers against the source&rsquo;s current state: <code>stat -c '%Y %s' m.py</code> gives whole-second mtime and size, and <code>stat -c '%y' m.py</code> gives nanosecond mtime. If the header&rsquo;s mtime and size match the source while the content hash does not, you have found the contract in the wild.</li>
+<li>Ask the build what it thinks: <code>make -q</code> exits <code>1</code> when the target is out of date and <code>0</code> when it believes it is current, and <code>make --debug=b</code> prints the timestamps it compared (the manual&rsquo;s prerequisite section is the reference for what &ldquo;newer&rdquo; means — <a href="https://www.gnu.org/software/make/manual/html_node/Prerequisite-Types.html">make prerequisites</a>). Touch nothing, restore nothing, and run it once before and once after a same-second rewrite of the input.</li>
+</ol>
+<p>The last step is the one people skip. The failure is not visible in the file; it is visible in the comparison, and the comparison only prints in a debug run or in the header bytes.</p>
+<h2 id="decisions-for-a-harness-author">Decisions for a harness author</h2>
+<p>These are decisions, ranked by how much of the failure they remove. Only the first two address the measured arms.</p>
+<ol>
+<li>Prefer a content key where you own the build. <code>PYTHONDONTWRITEBYTECODE=1</code> (or <code>-B</code>) stops the harness process writing <code>.pyc</code> files — the documented effect is that &ldquo;Python won&rsquo;t try to write <code>.pyc</code> files on the import of source modules&rdquo; (<a href="https://docs.python.org/3/using/cmdline.html">command line and environment</a>) — which is what one published fixture on this site did with <code>-B</code> after a bytecode file entered its commit tree (<a href="https://baeseokjae.github.io/posts/agent-shell-cwd-state-leak-2026/">agent-shell-cwd-state-leak-2026</a>). It stops new caches being written; it does not delete one already on disk, and it does not stop a <code>.pyc</code> that still validates from being read, so clear <code>__pycache__</code> where an old one exists. Where bytecode must be kept, PEP 552&rsquo;s checked hash puts the decision on content; where archives or outputs are produced, a content-addressed name makes the question disappear.</li>
+<li>Treat every preserve-mode restore as a build boundary. <code>cp -p</code>, <code>rsync -a</code>, <code>tar -xp</code>, <code>unzip</code>, an older checkout, a container layer and a snapshot rollback can all install older content with an older mtime; the measured answer is <code>make -B</code>, a clean of the derived tree, or a <code>touch</code> on the restored input. The related hardlink case is a different failure in the same neighbourhood — there a rollback writes through into the live tree (<a href="https://baeseokjae.github.io/posts/agent-workspace-hardlink-snapshot-rollback-2026/">agent-workspace-hardlink-snapshot-rollback-2026</a>).</li>
+<li>Assert on the artifact&rsquo;s content, not its timestamp. The probe records a build that answered &ldquo;up to date&rdquo; while the target held different bytes; an assertion that hashes the target after the build catches that, a <code>find -newer</code> check does not.</li>
+<li>Record the header, not just the outcome. If you are debugging a stale import, the four numbers in the header plus <code>st_mtime_ns</code> and the size settle in one read whether the cache was wrong or the source was.</li>
+<li>Do not assume a coarser filesystem behaves like this one. The nanosecond comparison that saved <code>make</code> here is a property of the filesystem, not of <code>make</code>; on a filesystem that stores whole seconds the same fixture would compare equal.</li>
+</ol>
+<h2 id="what-this-does-not-show">What this does not show</h2>
+<p>One host, one interpreter (CPython 3.12.3, GCC 13.3.0), one filesystem labelled <code>ext2/ext3</code> by <code>stat -f -c %T</code> with nanosecond timestamps, aarch64, no network, 2.6 MiB of fixtures, 17.6 s of wall time. The bytecode matrices use a single 10-byte module; packages, namespace packages and zipimport were not measured, though the header contract makes them equivalent in principle. The make arms use one two-rule Makefile and <code>cp</code> as the recipe. Coarse-granularity filesystems and network mounts were not available, so the whole-second make failure is stated as a hypothesis rather than a measurement, and the zip arm uses a constructed 2020 timestamp. The git arm changed nanoseconds along with content. Search demand for this topic is zero in the property&rsquo;s 2026-11-21..2026-12-18 query snapshot; this is an editorial experiment on a measured mechanism, not a response to readers asking for it. Cost of the run is unknown, not zero.</p>
+<p>Timestamps as ties are not unique to builds: the same equality-versus-ordering confusion decides the order of remembered facts in <a href="https://baeseokjae.github.io/posts/agent-memory-timestamp-recency-ordering-2026/">agent-memory-timestamp-recency-ordering-2026</a>, and the other end of the rollback story, capturing the snapshot in the first place, is in <a href="https://baeseokjae.github.io/posts/agent-memory-wal-backup-snapshot-2026/">agent-memory-wal-backup-snapshot-2026</a>. A file descriptor that survives a rotation is the same path-versus-identity theme from the other side (<a href="https://baeseokjae.github.io/posts/agent-log-rotation-open-fd-2026/">agent-log-rotation-open-fd-2026</a>).</p>
+<h2 id="files-and-related-reading">Files and related reading</h2>
+<p>Every number above is in this article&rsquo;s evidence directory, which is what the publisher commits with the post: <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-same-second-edit-stale-artifact-2026/probe.py">probe.py</a> is the exact stdlib-only script (A 15 cells, B 10, C 18, D 3, with the environment block); <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-same-second-edit-stale-artifact-2026/probe-results.json">probe-results.json</a> is the raw record with sha256, size, <code>mtime_s</code>, <code>mtime_ns</code> and pyc header fields per cell; <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-same-second-edit-stale-artifact-2026/METHOD.md">METHOD.md</a> is the reproduction recipe and the four pitfalls found while building it; <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-same-second-edit-stale-artifact-2026/probe.out">probe.out</a> is the console summary of the same run; <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-same-second-edit-stale-artifact-2026/python_validate_source.txt">python_validate_source.txt</a> holds the two validator entry points as they exist on the run host, signatures and docstrings only; <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-same-second-edit-stale-artifact-2026/measured_at.txt">measured_at.txt</a> is the clock reading at the end of the run. Nothing needs network access to rerun any of it, and nothing in it is a third-party download.</p>
+]]></content:encoded></item></channel></rss>
