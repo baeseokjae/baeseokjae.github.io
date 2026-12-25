@@ -1,0 +1,198 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Python Packaging on RockB</title><link>https://baeseokjae.github.io/tags/python-packaging/</link><description>Recent content in Python Packaging on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Wed, 23 Dec 2026 15:36:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/python-packaging/index.xml" rel="self" type="application/rss+xml"/><item><title>The Import That Came From the Repo: How python -m and python script.py Disagree About Which json to Load (2026)</title><link>https://baeseokjae.github.io/posts/agent-syspath-shadowed-import-2026/</link><pubDate>Wed, 23 Dec 2026 15:36:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-syspath-shadowed-import-2026/</guid><description>One checkout, one correct directory, two commands: python -m tools.runner loaded the repo&amp;#39;s own json.py while python tools/runner.py loaded the stdlib. A 17-cell matrix on CPython 3.12.3 records sys.path[0], the file each shape really imported, and the AttributeError that names the call site instead of the shadow.</description><content:encoded><![CDATA[<p>From a repository root, <code>python -m tools.runner</code> imported the repository&rsquo;s own <code>json.py</code>. Running <code>python tools/runner.py</code> in the same checkout, with the same files on disk, imported the standard library&rsquo;s <code>json</code> instead. Both commands exited 0, both directories existed, and no line of code changed between them — only the shape of the command.</p>
+<p>This is not the same failure as a harness that reports a directory it never entered. In the earlier <a href="/posts/agent-shell-cwd-state-leak-2026/">cwd experiment</a> the declared directory was wrong, and a relative write landed somewhere else; here the directory is right in every arm, and the only variable is how CPython is invoked. That single choice decides what <code>sys.path[0]</code> contains, and therefore which file answers an ordinary <code>import json</code>.</p>
+<h2 id="the-rule-in-one-table">The rule, in one table</h2>
+<p>CPython&rsquo;s command-line reference states the rule in three separate places, which is why it is easy to know two thirds of it. For <code>-m</code>: &ldquo;the current directory will be added to the start of <code>sys.path</code>&rdquo;. For <code>-c</code>: &ldquo;the current directory will be added to the start of <code>sys.path</code> (allowing modules in that directory to be imported as top level modules)&rdquo;. For a script path: &ldquo;the directory containing that file is added to the start of <code>sys.path</code>&rdquo; (<a href="https://docs.python.org/3/using/cmdline.html">Python command line</a>). The module tutorial says the same thing from the other end: the script&rsquo;s directory goes &ldquo;at the beginning of the search path, ahead of the standard library path&rdquo; (<a href="https://docs.python.org/3/tutorial/modules.html#the-module-search-path">The module search path</a>).</p>
+<p>The same rule is listed in one place on the <code>sys</code> page, shape by shape: &ldquo;python -m module command line: prepend the current working directory&rdquo;, &ldquo;python script.py command line: prepend the script&rsquo;s directory&rdquo;, and for &ldquo;python -c code and python (REPL) command lines: prepend an empty string, which means the current working directory&rdquo;. With <code>-P</code>, <code>-I</code> or <code>PYTHONSAFEPATH</code>, the same page says <code>sys._path0</code> &ldquo;is None and sys.path is left unchanged&rdquo; (<a href="https://docs.python.org/3/library/sys.html">sys</a>). That name is the internal name for the entry; the command-line reference describes the same override as <code>-P</code>, added in 3.11 (<a href="https://docs.python.org/3/using/cmdline.html">Python command line</a>). The <code>sys</code> page marks <code>sys._path0</code> itself as added in 3.15.3, so the version-independent observable is <code>sys.path[0]</code>, which is what every cell here reads (the 3.12.3 build measured here also exposes <code>sys._path0</code>, empty for the <code>-c</code> shape).</p>
+<table>
+	<thead>
+			<tr>
+					<th>Invocation</th>
+					<th>First <code>sys.path</code> entry</th>
+					<th>What wins a name collision</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>python tools/runner.py</code></td>
+					<td>the script&rsquo;s directory, <code>tools/</code></td>
+					<td>files in <code>tools/</code></td>
+			</tr>
+			<tr>
+					<td><code>python runner.py</code> from <code>tools/</code></td>
+					<td><code>tools/</code></td>
+					<td>files in <code>tools/</code></td>
+			</tr>
+			<tr>
+					<td><code>python -m tools.runner</code></td>
+					<td>the working directory</td>
+					<td>files in the working directory</td>
+			</tr>
+			<tr>
+					<td><code>python -c 'import json'</code></td>
+					<td>the working directory (<code>''</code>)</td>
+					<td>files in the working directory</td>
+			</tr>
+			<tr>
+					<td>interactive interpreter</td>
+					<td>the working directory</td>
+					<td>files in the working directory</td>
+			</tr>
+			<tr>
+					<td><code>venv/bin/depcheck</code></td>
+					<td>the script&rsquo;s directory, <code>venv/bin</code></td>
+					<td>files in <code>venv/bin</code></td>
+			</tr>
+			<tr>
+					<td>any of the above plus <code>-P</code>, <code>-I</code> or <code>PYTHONSAFEPATH=1</code></td>
+					<td>nothing is prepended</td>
+					<td>the stdlib and <code>site-packages</code></td>
+			</tr>
+	</tbody>
+</table>
+<p>An installed console script is the same script rule in disguise: the wrapper in <code>venv/bin</code> is the script, so its own directory becomes the first entry and the directory you happen to stand in is not on the path ahead of the library.</p>
+<h2 id="the-measured-matrix">The measured matrix</h2>
+<p>The fixture was a repository containing <code>json.py</code> with <code>MARKER = &quot;REPO-SHADOW-json&quot;</code> and nothing else, a <code>depkit.py</code> shadowing the name of an installed package, <code>tools/runner.py</code>, and a probe that reads <code>json.__file__</code>, <code>getattr(json, &quot;MARKER&quot;, None)</code>, <code>hasattr(json, &quot;dumps&quot;)</code>, the installed or repository <code>depkit</code> marker, and <code>sys.path[0]</code> verbatim. A clean virtual environment (<code>venv --without-pip</code>, CPython 3.12.3, Linux x86_64) held a synthetic <code>depkit</code> package in its <code>purelib</code> and a hand-written <code>venv/bin/depcheck</code> console script. Every child process had all <code>PYTHON*</code> variables removed and only the arm&rsquo;s own environment applied, so no arm depended on <code>PYTHONPATH</code>.</p>
+<p>Seventeen matrix cells ran three times each, and every cell was byte-identical across its repetitions. An eighteenth arm, recorded separately, captures the failure shape. The representative cells:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Arm</th>
+					<th>Shape, cwd</th>
+					<th><code>json.__file__</code></th>
+					<th>Marker</th>
+					<th><code>dumps</code></th>
+					<th><code>sys.path[0]</code></th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>A1</td>
+					<td><code>python repo/tools/runner.py</code>, cwd parent</td>
+					<td><code>/usr/lib/python3.12/json/__init__.py</code></td>
+					<td>none</td>
+					<td>True</td>
+					<td><code>repo/tools</code></td>
+			</tr>
+			<tr>
+					<td>A2</td>
+					<td><code>python runner.py</code>, cwd <code>repo/tools</code></td>
+					<td><code>/usr/lib/python3.12/json/__init__.py</code></td>
+					<td>none</td>
+					<td>True</td>
+					<td><code>repo/tools</code></td>
+			</tr>
+			<tr>
+					<td>A3</td>
+					<td><code>python -m tools.runner</code>, cwd repo root</td>
+					<td><code>repo/json.py</code></td>
+					<td><code>REPO-SHADOW-json</code></td>
+					<td>False</td>
+					<td><code>repo</code></td>
+			</tr>
+			<tr>
+					<td>A4</td>
+					<td><code>python -m tools.runner</code>, cwd <code>repo/tools</code></td>
+					<td><code>/usr/lib/python3.12/json/__init__.py</code></td>
+					<td>none</td>
+					<td>True</td>
+					<td><code>repo/tools</code></td>
+			</tr>
+			<tr>
+					<td>A5</td>
+					<td><code>python -c 'import cwdprobe'</code>, cwd repo root</td>
+					<td><code>repo/json.py</code></td>
+					<td><code>REPO-SHADOW-json</code></td>
+					<td>False</td>
+					<td><code>''</code></td>
+			</tr>
+			<tr>
+					<td>B1</td>
+					<td><code>-P -m tools.runner</code>, cwd repo root</td>
+					<td><code>/usr/lib/python3.12/json/__init__.py</code></td>
+					<td>none</td>
+					<td>True</td>
+					<td><code>/usr/lib/python312.zip</code></td>
+			</tr>
+			<tr>
+					<td>C1</td>
+					<td><code>-I -m tools.runner</code>, cwd repo root</td>
+					<td><code>/usr/lib/python3.12/json/__init__.py</code></td>
+					<td>none</td>
+					<td>True</td>
+					<td><code>/usr/lib/python312.zip</code></td>
+			</tr>
+			<tr>
+					<td>D1</td>
+					<td><code>PYTHONSAFEPATH=1 python -m tools.runner</code></td>
+					<td><code>/usr/lib/python3.12/json/__init__.py</code></td>
+					<td>none</td>
+					<td>True</td>
+					<td><code>/usr/lib/python312.zip</code></td>
+			</tr>
+			<tr>
+					<td>E1</td>
+					<td><code>venv/bin/depcheck</code>, cwd repo root</td>
+					<td><code>/usr/lib/python3.12/json/__init__.py</code></td>
+					<td>none</td>
+					<td>True</td>
+					<td><code>venv/bin</code></td>
+			</tr>
+	</tbody>
+</table>
+<p>The <code>depkit</code> column moved with the same split. In A3 and A5 the imported <code>depkit</code> was <code>REPO-SHADOW-depkit</code>; in A1, A2, A4, B1, C1, D1 and E1 it was <code>INSTALLED-depkit</code>. One invocation shape, two collisions, both resolved by path order rather than by anything in <code>import</code> itself.</p>
+<p>The <code>-P</code>, <code>-I</code> and <code>PYTHONSAFEPATH=1</code> arms report <code>/usr/lib/python312.zip</code> as the first entry — a placeholder for &ldquo;the stdlib zip, if one exists&rdquo;, not a real file on this host. That value is the observable form of &ldquo;no prepend&rdquo;: the current directory or the script directory is simply absent from the front of the path.</p>
+<h2 id="exit-0-is-not-the-same-as-correct">Exit 0 is not the same as correct</h2>
+<p>The <code>-m</code> arm exited 0. It never called <code>json.dumps</code>, so the shadow&rsquo;s missing attributes caused no error; it printed the marker and finished. A test that only asserts its own happy path can therefore run against the wrong module and stay green. The failure appears later, at the first call site that expects a real stdlib function:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>Traceback (most recent call last):
+</span></span><span style="display:flex;"><span>  File &#34;&lt;string&gt;&#34;, line 1, in &lt;module&gt;
+</span></span><span style="display:flex;"><span>AttributeError: module &#39;json&#39; has no attribute &#39;dumps&#39;
+</span></span></code></pre></div><p>That traceback came from <code>python -c 'import json; json.dumps({&quot;a&quot;: 1})'</code> in the repository root, exit code 1. It names the call site and the attribute. It does not name <code>repo/json.py</code>, because the import succeeded; the module it imported was simply not the one the code meant. The reader&rsquo;s instinct is to look for a broken library install, while the file that caused the error is in the working directory and was never opened.</p>
+<p>The silent version is worse in a different way. If the shadow defines the handful of names the code actually uses — a <code>loads</code>, a <code>dumps</code>, a constant — nothing raises, the wrong implementation returns a plausible value, and the test that was supposed to catch it is the test that passes. The only evidence left is the path in <code>module.__file__</code>.</p>
+<h2 id="why-the-harness-moves-the-result">Why the harness moves the result</h2>
+<p>The same commit can be green in one place and broken in another because each harness picks a different shape and a different directory:</p>
+<ul>
+<li><strong><code>-m</code> from the root.</strong> The shape used in the opening example, and the one that puts the repository root first. <code>python -m tools.runner</code> needs <code>tools</code> to be importable from the working directory: a regular package with <code>tools/__init__.py</code>, or a namespace package (<a href="https://docs.python.org/3/reference/import.html#namespace-packages">import system</a>), which works without one (re-checked 2026-12-23: deleting <code>tools/__init__.py</code> still ran <code>-m tools.runner</code>, imported <code>repo/json.py</code>, exited 0).</li>
+<li><strong><code>-m</code> from inside the package.</strong> Arm A4 shows the escape: the same module, invoked with <code>cwd=repo/tools</code>, gets <code>tools/</code> as the prepended entry and the repo-root <code>json.py</code> is no longer ahead of the stdlib. The invocation is identical; the working directory is not.</li>
+<li><strong>A console script.</strong> <code>venv/bin/depcheck</code> prepends <code>venv/bin</code>, so running the installed command from the repository root does not see the repository shadow at all (E1). A CI job that calls the installed entry point and a developer who calls <code>-m</code> are running different import graphs.</li>
+<li><strong>A tail <code>.pth</code> entry.</strong> The fixture also carried a <code>rockb_editable.pth</code> file pointing at the repository root, as a stand-in for an editable install. <code>site</code> documents <code>.pth</code> contents as &ldquo;additional items (one per line) to be appended to <code>sys.path</code>&rdquo; (<a href="https://docs.python.org/3/library/site.html">site</a>); in these arms the entry landed after the stdlib and <code>site-packages</code>, so arm F1 — <code>-c</code> from outside the repository — still imported the stdlib. A tail entry makes repository modules importable; it cannot put them ahead of the stdlib, so an editable install is not by itself a shadowing risk. This cell is a path-ordering observation, not a clean editable-install measurement.</li>
+<li><strong>An inherited <code>PYTHONSAFEPATH=1</code>.</strong> The host used for this run exports <code>PYTHONSAFEPATH=1</code> to its own shells. The first fixture attempt inherited it and every arm reported the stdlib, including the <code>-m</code> arms that shadow on a clean environment. The effect was not absent; it was switched off by an environment variable the harness set before the command was written. That is worth knowing in both directions: a harness may hide the bug, and the same repository may behave differently under a harness that does not.</li>
+<li><strong>A different <code>cwd</code> in a tool call.</strong> A wrapper that pins the child&rsquo;s working directory to the workspace root, or to the repository root, changes which of the two shapes is in play without changing the command string. The earlier <a href="/posts/agent-shell-cwd-state-leak-2026/">cwd experiment</a> covers the case where the pinned directory is not the declared one; this one covers the case where the directory is right and the command shape still disagrees.</li>
+</ul>
+<p>The <a href="/posts/agent-tool-argv-env-size-limit-2026/">argv and environment limit</a> and the <a href="/posts/agent-workspace-path-boundary-2026/">workspace path boundary</a> are the other two places where a tool call&rsquo;s environment, rather than its text, decides what the process does. The <a href="/posts/agent-write-newline-normalization-2026/">newline normalisation</a> case is the same family for file content.</p>
+<h2 id="the-cheap-guard-read-__file__">The cheap guard: read <code>__file__</code></h2>
+<p>One assertion at the import site turns a silent substitution into a startup failure. Compare the resolved file against the prefix that is allowed to provide that module:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span><span style="color:#f92672">import</span> json
+</span></span><span style="display:flex;"><span><span style="color:#f92672">import</span> sys
+</span></span><span style="display:flex;"><span><span style="color:#f92672">from</span> pathlib <span style="color:#f92672">import</span> Path
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>origin <span style="color:#f92672">=</span> Path(json<span style="color:#f92672">.</span>__file__)<span style="color:#f92672">.</span>resolve()
+</span></span><span style="display:flex;"><span>allowed <span style="color:#f92672">=</span> Path(sys<span style="color:#f92672">.</span>base_prefix, <span style="color:#e6db74">&#34;lib&#34;</span>)<span style="color:#f92672">.</span>resolve()
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">assert</span> origin<span style="color:#f92672">.</span>is_relative_to(allowed), <span style="color:#e6db74">f</span><span style="color:#e6db74">&#34;json came from </span><span style="color:#e6db74">{</span>origin<span style="color:#e6db74">}</span><span style="color:#e6db74">, not the stdlib&#34;</span>
+</span></span></code></pre></div><p>For a third-party dependency, swap the allowed prefix for the environment&rsquo;s <code>site-packages</code> (or the specific distribution&rsquo;s location from <code>importlib.metadata</code>). The point is not the exact prefix; it is that the assertion names the file that was actually imported, so the traceback starts at the real cause. It costs one <code>Path.resolve()</code> per guarded module and works on every Python 3 version that has <a href="https://docs.python.org/3/library/pathlib.html#pathlib.PurePath.is_relative_to"><code>is_relative_to</code></a>, added in 3.9; use <code>str(origin).startswith(...)</code> before that.</p>
+<p>A second, cheaper habit covers modules you cannot edit: log <code>sys.path[0]</code> and the <code>__file__</code> of the module you care about once per run, in the same place you log the command line. If the log says <code>repo/json.py</code>, the run is already suspect, whatever the exit code says.</p>
+<h2 id="when--p-is-the-right-hammer">When <code>-P</code> is the right hammer</h2>
+<p><code>-P</code> removes the prepend without touching anything else; <code>-I</code> is the heavier form, since isolated mode implies <code>-P</code>, ignores all <code>PYTHON*</code> environment variables and also skips the user site directory (<a href="https://docs.python.org/3/using/cmdline.html">Python command line</a>). <code>-P</code> requires 3.11; <code>-I</code> dates from 3.4, so on older interpreters it is the only one of the two available.</p>
+<p>They also cost something real: with no prepend, <code>python -m tools.runner</code> can no longer import the <code>tools</code> package from the checkout, and a source-tree workflow that relies on <code>PYTHONPATH</code> stops working. <code>-P</code> is the right guard for a deployed console script or a CI step that should import only installed code. For a development loop that runs from the checkout, the <code>__file__</code> assertion is usually the better trade: keep the convenient shape, but make a wrong resolution loud.</p>
+<h2 id="reproduce-it-in-ten-lines">Reproduce it in ten lines</h2>
+<p>The following is the smallest version of arm A1/A3/A5. It was run on 2026-12-23 on CPython 3.12.3, Linux x86_64, with <code>PYTHONPATH</code> and <code>PYTHONSAFEPATH</code> removed, and produced the paths and markers in the table above. It is a private local author check, not a downloadable dataset; the commands are the fixture.</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>mkdir -p /tmp/shadow/tools <span style="color:#f92672">&amp;&amp;</span> cd /tmp/shadow
+</span></span><span style="display:flex;"><span>printf <span style="color:#e6db74">&#39;MARKER = &#34;REPO-SHADOW-json&#34;\n&#39;</span> &gt; json.py
+</span></span><span style="display:flex;"><span>printf <span style="color:#e6db74">&#39;import json, sys\nprint(json.__file__, getattr(json, &#34;MARKER&#34;, None), repr(sys.path[0]))\n&#39;</span> &gt; tools/runner.py
+</span></span><span style="display:flex;"><span>touch tools/__init__.py
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>env -u PYTHONPATH -u PYTHONSAFEPATH python3 tools/runner.py   <span style="color:#75715e"># stdlib/json/__init__.py None &#39;.../tools&#39;</span>
+</span></span><span style="display:flex;"><span>env -u PYTHONPATH -u PYTHONSAFEPATH python3 -m tools.runner  <span style="color:#75715e"># .../json.py REPO-SHADOW-json &#39;...&#39;</span>
+</span></span><span style="display:flex;"><span>env -u PYTHONPATH -u PYTHONSAFEPATH python3 -P -c <span style="color:#e6db74">&#39;import json; print(json.__file__)&#39;</span>  <span style="color:#75715e"># stdlib</span>
+</span></span></code></pre></div><p>If the <code>-m</code> line does not print your <code>json.py</code>, check the environment before doubting the mechanism: an exported <code>PYTHONSAFEPATH</code> or a <code>PYTHONPATH</code> can remove or reorder the prepend.</p>
+<h2 id="checklist-for-agent-tooling">Checklist for agent tooling</h2>
+<ul>
+<li>Pick one invocation shape and use it everywhere: agent tool, CI step, and local script should not disagree between <code>-m</code> and a console script.</li>
+<li>Never name a repository file after a stdlib module or an installed dependency. <code>json.py</code>, <code>types.py</code>, <code>queue.py</code>, <code>logging.py</code> and <code>random.py</code> are the usual collisions, but any shared name behaves the same way.</li>
+<li>Log <code>sys.path[0]</code> and <code>module.__file__</code> for the module under test at least once per run.</li>
+<li>Assert the resolved origin for modules where a substitution would be expensive to debug.</li>
+<li>Treat an inherited <code>PYTHONSAFEPATH=1</code> as part of the environment you record, not as a constant.</li>
+<li>Prefer <code>-P</code> for installed entry points and the assertion for source checkouts; <code>-I</code> is for when the environment itself is untrusted.</li>
+</ul>
+<h2 id="limits">Limits</h2>
+<p>One interpreter version (CPython 3.12.3) on Linux x86_64; no Windows or macOS measurement, and no second version to test whether a version split changes the result. The <code>depkit</code> package and its console script were synthesized in the virtual environment rather than installed from an index, so the claim is about path ordering, not about any specific package. The <code>.pth</code> entry was present in the single environment used by every arm, which makes arm F1 a path-ordering observation rather than a clean editable-install cell; it cannot reorder anything ahead of the stdlib, and <code>sys.path[0]</code> was read directly per arm, so the A1/A2 versus A3/A5 contrast is unaffected. None of this is new CPython behaviour — the command-line reference describes it, and <code>-P</code> alone dates from 3.11 — and no claim is made here about how common the collision is in other repositories.</p>
+]]></content:encoded></item></channel></rss>
