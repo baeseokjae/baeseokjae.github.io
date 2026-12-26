@@ -1,225 +1,84 @@
 ---
 cover:
-  alt: 'Multi-Agent Coding Workflow Guide 2026: Claude + Copilot + Codex in Parallel'
+  alt: 'Recovery decision cover: a retry that mints a new key duplicated 50 of 50 trials; after a restart a fresh key duplicated 5 of 5 and a persisted key 0 of 5'
   image: /images/multi-agent-coding-workflow-2026.png
   relative: false
 date: 2026-06-01 02:41:10+00:00
-description: How to run Claude Code, GitHub Copilot, and OpenAI Codex in parallel
-  for a 4x speedup — real workflow patterns from production teams.
+lastmod: 2026-12-25T16:05:00+00:00
+description: 'A stalled worker either repeats a committed side effect or replays a finished step. A worked checklist from a 650-trial retry fixture and an 84-run restart matrix.'
 draft: false
 schema: schema-multi-agent-coding-workflow-2026
 tags:
 - AI coding
-- Claude Code
-- GitHub Copilot
-- OpenAI Codex
 - multi-agent
+- idempotency
+- crash recovery
 - developer workflow
-- cursor
-title: 'Multi-Agent Coding Workflow Guide 2026: Claude + Copilot + Codex in Parallel'
+title: 'How to resume a multi-agent coding workflow safely'
 ---
 
-A multi-agent coding workflow is a development setup where you orchestrate two or more AI coding tools simultaneously — each handling a different phase of your work — rather than relying on a single tool for everything. In practice, this means Claude Code handles deep codebase reasoning and planning, GitHub Copilot manages real-time inline suggestions, and OpenAI Codex runs async batch tasks in the background. By Q1 2026, 70% of professional developers using AI tools run 2–4 tools simultaneously. Teams that adopted structured multi-agent workflows report wall-clock time cuts from 8 hours to 2 hours on typical feature work — a 4x speedup that's hard to ignore.
+A coding subagent stalls on the `POST` that files a review comment. Nothing comes back. You have two buttons — retry the call, or kill the worker and start it again — and they fail in opposite directions: a retry can repeat an effect the server already committed, while a restart can replay a step your own workflow already finished. The decision rests on one question: does a durable record of this call exist, and was it written before the request left? If you check only one thing, read the effect store under the original call key before pressing either button.
 
-## Why One Tool Isn't Enough: The Specialization Problem
+This page is that decision, worked as a table. The retry half comes from a 650-trial fault-injection fixture — [the in-process retry measurement that separates a stall before the commit from a stall after it](/posts/agent-tool-retry-duplicate-side-effects-2026/) — and the restart half from [the restart measurement where a completed-step transcript and a done-first journal both duplicated the interrupted write](/posts/agent-crash-restart-step-replay-2026/). Both are single-host loopback fixtures with SQLite, not vendor endpoints, and the last section says exactly what they cannot answer.
 
-Multi-agent coding workflows deliver their biggest gains because no single AI coding tool excels across every phase of software development. Claude Code, GitHub Copilot, and OpenAI Codex each reached dominance in a distinct niche by 2026 — and that specialization is exactly what makes them complementary rather than competitive.
+## Why a multi-agent workflow makes this harder
 
-Claude Code reached $2.5B run-rate revenue in nine months with 6x adoption growth, and the data shows why: it uses 5.5x fewer tokens than Cursor for identical tasks on large codebases. That token efficiency comes from Claude's architecture — it maintains deep context across a full repository, making it exceptional for planning, refactoring, and reasoning about complex cross-file changes. But it's not optimized for the millisecond latency you need when a developer types a function name and expects a completion in under 300ms. GitHub Copilot owns that space. Codex, meanwhile, excels at batch-mode async tasks — writing tests, generating boilerplate, running repetitive migrations — where you want to queue up work and let it run without blocking your main flow.
+In a single-process agent, "resume" is a property of one loop and one transcript. Split the work across subagents and the transcript stops being the durable record: each subagent runs in its own context window with its own system prompt, tool access and permission rules, as [Claude Code's subagent documentation](https://docs.claude.com/en/docs/claude-code/sub-agents) describes. The orchestrator can see that a worker stopped, but it cannot see what the worker's tool call did at the server.
 
-The consequence: forcing one tool to do all three jobs means constant context switching for the model, and you pay the efficiency penalty in both tokens and developer wait time.
+Durable-execution engines treat that history as the product — a Temporal application persists its execution history through an SDK ([Temporal SDK architecture](https://docs.temporal.io/encyclopedia/architecture/temporal-sdks)) — and the AWS Builders' Library makes the same assumption from the other side, putting the burden on "the controlling process to shepherd all decomposed services into a known good state" ([making retries safe with idempotent APIs](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/)). An agent loop that stores only completed steps holds a weaker record than either.
 
-## Understanding the Three-Layer Model
+Git worktrees do not close the gap. They isolate files and branches, which is why parallel implementation agents do not collide in the repository; they say nothing about a comment, a ticket, a deployment or a payment that landed outside it. The side effects that survive a crash are the ones outside version control, and those are the ones the resume decision is about.
 
-The three-layer model is the standard architecture for multi-agent coding stacks in 2026: an **orchestration layer** (Claude Code), an **execution layer** (GitHub Copilot / Cursor), and an **async batch layer** (OpenAI Codex). Each layer handles work on a different time horizon — strategic, real-time, and background — which is why they don't compete.
+## Two failure shapes that look identical
 
-**Orchestration layer — Claude Code**: High-context reasoning, architecture decisions, cross-file refactors, debugging complex issues. You invoke it deliberately, with a clear task. Think of it as the senior engineer you bring in when the problem needs to be understood before it can be solved.
+Both shapes present the same way: no response, a worker that may or may not be alive, and a step whose status you cannot see.
 
-**Execution layer — GitHub Copilot + Cursor**: Real-time code generation, inline completions, tab completions, immediate suggestions while you type. This layer works on sub-second latency and handles the implementation detail once the plan is set. Cursor 3 extended this layer with parallel agent support — up to 8 simultaneous agents across isolated git worktrees.
+The first is a repeated side effect on retry. The process survives, the timeout fires, and the retry path mints a new request identity for what is logically the same call. In the 650-trial fixture the server held the commit for 0.35 s against a 0.12 s client timeout: when the stall followed the commit, a blind fresh key duplicated in all 50 trials and left 100 committed effects for 50 calls. When the timeout fired before the server began execution, the same policy duplicated in none of 50.
 
-**Async batch layer — OpenAI Codex**: Long-running tasks queued in the background. Test generation, documentation updates, codebase-wide refactors, security scanning. Codex offers 4x token efficiency over Claude Code on batch workloads, making it cost-effective for high-volume repetitive tasks. You fire off a Codex task, return to feature work, and review the PR it opens when it's ready.
+The second is a step replay after restart. Here the process is gone and the new one starts with only what reached durable storage. In the 84-run matrix the effect server had already committed the row and returned a response before the SIGKILL, so what died unrecorded was the client's knowledge, not the effect. A loop that resumed from its completed-step transcript, or from a journal that wrote the done record after the effect, duplicated in 5 of 5 trials at both post-commit kill points. Only a key persisted before the call turned the replay into a no-op: 0 of 5.
 
-This three-layer separation means each tool handles work at its natural tempo, and you never pay orchestration-layer prices for batch work or execution-layer latency for deep reasoning.
+The external difference is invisible. The internal difference is the same in both cases: the durable key was minted after the effect instead of before it.
 
-## Setting Up Your Multi-Agent Environment
+## The worked recovery checklist
 
-Setting up a multi-agent coding environment requires three configuration steps: installing each tool with the right scope, configuring MCP (Model Context Protocol) for cross-tool communication, and establishing workspace conventions that prevent context collision.
+| What you can observe | What it licenses | Measured evidence |
+|---|---|---|
+| Client timeout, worker alive, the retry path mints the key | Nothing. Retrying now will duplicate the committed effect; reconcile first | `a_blind_new_key`, post-commit cell: 50/50 duplicate, 100 effects |
+| The failure arrived before the server began execution | Retry is safe for that call | `a_blind_new_key`, pre-commit cell: 0/50 duplicate, 0 effects |
+| The original call id was persisted before the request and is reused | Repeat the call; the store returns the first result | `b_reuse_key` 0/50 and `c_arg_hash_dedupe` 0/50 after the commit |
+| Worker died; the journal holds an intent record and no done record | Treat as unknown, not failed. Read the effect store by key before re-executing | `intent_reconcile` at K1/K2: 0/5 duplicate, 3 POSTs per trial |
+| Worker died; the journal's done record was written after the effect | Still may duplicate — the kill can land between the two writes | `done_first` at K1/K2: 5/5 duplicate |
+| No durable journal at all | Assume replay and duplicate, whatever the transcript says | `no_journal` at K1/K2: 5/5 duplicate |
+| You refuse to retry and cannot read the store | Zero duplicates, but the effect may stand and the client stays blind | `d_no_retry`: 0/50 duplicate, 50 effects from 50 calls, 1.0 attempt |
 
-**Step 1: Tool installation**
+The order of the six rules that follow from those rows matters more than any single one:
 
-```bash
-# Claude Code — global CLI
-npm install -g @anthropic-ai/claude-code
+1. Persist the call key before the request, never in the retry path. A key minted after the stall cannot be reused by the retry, and a key minted by the restarted process cannot match the original call.
+2. Treat an intent with no done record as unknown. Do not delete it and do not mint a new key for the same step; that is exactly the cell where `intent_first` and `intent_reconcile` held duplicates at 0 of 5.
+3. Read the effect store by key on start, before re-executing. This is what `intent_reconcile` did to cut requests, and it is the only signal available when the store is not perfectly idempotent.
+4. Never let the key expire before the intent does. A key lifetime shorter than the retry window turns a deduplicated retry back into a new operation, and neither fixture measured expiry.
+5. Bound intent lifetime and alert on orphans. An intent that is days old is a stuck workflow or a bug; both need a human, not another automatic pass.
+6. Keep the two writes in a known order even though they cannot share a transaction. The effect store and the journal are separate commits, and a crash between them is precisely why the unknown state exists — SQLite's own definition, that "either all database changes within a single transaction occur or none of them occur", is the guarantee you do not get across two stores ([SQLite atomic commit](https://www.sqlite.org/atomiccommit.html)).
 
-# GitHub Copilot — VS Code extension
-code --install-extension GitHub.copilot
+The vendor contract is worth reading as the design you are imitating, not as a property you inherit. For API v1, Stripe saves the status code and body of the first request made with a given idempotency key once endpoint execution begins and returns that saved response to repeats, including `500` errors — the key is client-generated, and the stored response is what makes the repeat safe ([Stripe idempotent requests](https://docs.stripe.com/api/idempotent_requests)). `POST` and `PATCH` carry no protocol-level idempotency, and the header that would add it is still an Internet-Draft, `draft-ietf-httpapi-idempotency-key-header-09`, published 2026-11-21 and expiring 2027-05-25 ([IETF Idempotency-Key draft](https://datatracker.ietf.org/doc/html/draft-ietf-httpapi-idempotency-key-header)). Timeouts, retries and backoff are inherited by any resumed loop, but none of the three reports whether the effect landed ([AWS timeouts, retries and backoff](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/)).
 
-# OpenAI Codex — CLI
-npm install -g @openai/codex
-```
+## Where read-back helps and where it does not
 
-**Step 2: Configure MCP for cross-tool context sharing**
+Read-back on start is cheap and it reduced requests, not duplicates: `intent_reconcile` matched the persisted-key policy's zero duplicates but issued 3 POSTs per trial instead of 4. In that fixture the effect store already deduplicated by key, so the read-back was never load-bearing. It becomes load-bearing where the store may not deduplicate or where the key can expire — both of which are outside what was measured, and both of which are common in real multi-agent stacks, where the third-party API on the other end is the one writing the idempotency contract.
 
-MCP is the invisible glue that lets tools share context. Without it, each agent operates in an isolated context bubble. Add to your project's `.claude/mcp.json`:
+The same asymmetry applies to the no-retry option in the table. It produces zero duplicates because it issues no second request; the effect is still written and the client still does not know. That row is only safe with an out-of-band check of the store, which the retry fixture did not implement.
 
-```json
-{
-  "mcpServers": {
-    "filesystem": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]
-    },
-    "github": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-github"],
-      "env": {
-        "GITHUB_TOKEN": "${GITHUB_TOKEN}"
-      }
-    }
-  }
-}
-```
+## What the fixtures cannot tell you
 
-**Step 3: Workspace conventions**
+Both experiments run on one host against a loopback server backed by SQLite, with a single client process. Every kill in the restart matrix landed on step 1 — the harness declares a `KILL_STEP` constant and never reads it — so K1 and K2 realise one post-commit ordering rather than four distinct ones, and no cell achieved a genuine in-flight pre-commit kill. That means the hardest real case, a step whose outcome was unknown at the moment of death, was not observed; the reconcile policy was exercised only where the effect was already committed.
 
-Use `.claude/AGENTS.md` to document which agent handles which tasks:
+Also untested: concurrent resume of several workers against the same store, key expiry, key-store loss, non-idempotent servers, truncated journals, and a kill during the resume path itself. Context cost is reported in characters, not tokens — 1,920 characters on the first attempt against 5,640 with one retry — so no per-call price is asserted. Nothing here characterises a vendor endpoint, a load balancer or a multi-region retry path.
 
-```markdown
-# Agent Responsibilities
-- Claude Code: architecture, debugging, cross-file refactors
-- Copilot: inline completions, local edits
-- Codex: test generation, background migrations
-```
+The checklist is therefore a decision procedure with measured cells behind each row, not a guarantee. The rule that survives both fixtures is narrow and portable: write the key before the call, treat intent-without-done as unknown, and make the resume path read the effect store instead of trusting the transcript.
 
-This file prevents you from accidentally queuing an architecture decision to Codex or a 10ms completion to Claude Code.
+The full table is published as a standalone file — every row lists the cell that supports it and the cell it cannot support, plus the recomputed totals and the carried-forward limits: [recovery-decision-table.md](https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/multi-agent-coding-workflow-2026/recovery-decision-table.md). You can re-derive every number in it: [recompute_recovery.py](https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/multi-agent-coding-workflow-2026/recompute_recovery.py) pins the SHA-256 of both upstream records, asserts all 28 quoted cells and emits a deterministic report, so running `python3 research/evidence/multi-agent-coding-workflow-2026/recompute_recovery.py --root .` from the repository root and getting exit status 0 means the table still matches the ledgers. Its output for this revision is [recomputed.json](https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/multi-agent-coding-workflow-2026/recomputed.json), and [method.md](https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/multi-agent-coding-workflow-2026/method.md) says which cells the script covers and which limits it cannot test. The 650-row retry ledger and the 84-run restart matrix it aggregates are the ones already published with the two experiments.
 
-## Parallel Agent Orchestration with Git Worktrees
+## Related
 
-Parallel agent orchestration using git worktrees is the technique that makes true multi-agent parallelism possible without merge conflicts. Each agent gets its own checkout of the repository in a separate directory, with its own branch, working tree, and filesystem scope — they can work simultaneously without stepping on each other's changes.
-
-Cursor 3 made this mainstream with its built-in Worktrees support. The `/worktree` command creates an isolated branch for each agent you spawn:
-
-```bash
-# Create four worktrees for a parallel feature build
-git worktree add ../feature-ui feat/ui-redesign
-git worktree add ../feature-api feat/api-endpoints
-git worktree add ../feature-db feat/database-schema
-git worktree add ../feature-tests feat/test-coverage
-```
-
-Each Cursor agent window gets pointed at a different worktree directory. They write code to separate branches simultaneously. When done, you review each branch's diff and merge in order — typically: database schema → API → UI → tests.
-
-The practical limit, based on production team reports, is 2–4 parallel agents. Beyond 4, the overhead of review and merge coordination outweighs the parallelism gain. Four agents on a single feature (UI, API, database, tests) hitting simultaneously cuts the wall-clock time from 8 hours to roughly 2 hours.
-
-Git worktrees require at minimum Cursor Pro ($20/month) for parallel agents. The Claude Code CLI doesn't natively manage worktrees but works naturally inside a worktree directory — you can run `claude code` in any worktree and it respects the local branch scope.
-
-## Real Workflow Walkthrough: Building a Feature End-to-End
-
-Here's how a production team runs a complete feature build with the three-layer model. The feature: add a user notification preferences system with backend storage, REST API, React UI, and full test coverage.
-
-**Phase 1: Orchestration with Claude Code (15–30 minutes)**
-
-Before writing a line of code, run Claude Code on the architecture:
-
-```bash
-claude code "Design the notification preferences system:
-- Database schema (PostgreSQL)
-- REST API endpoints (Express)
-- React component structure
-- Integration points with existing auth system
-Create a task breakdown for parallel implementation."
-```
-
-Claude Code will analyze the existing codebase, identify the relevant models and services, and produce a task breakdown with clear interface contracts between the layers. This is the 15–30 minute investment that makes the parallel work safe.
-
-**Phase 2: Parallel execution (2–3 hours)**
-
-Open four Cursor agent windows, each pointed at a different worktree:
-- Agent 1 (db worktree): Implement database migrations based on Claude's schema design
-- Agent 2 (api worktree): Build REST endpoints against the agreed interface contracts
-- Agent 3 (ui worktree): Build React components with mock API responses
-- Agent 4 (tests worktree): Write integration tests while other agents work
-
-**Phase 3: Async cleanup with Codex**
-
-After merging the four branches, queue a Codex task for cleanup:
-
-```bash
-codex "Review the merged notification preferences feature:
-1. Generate missing unit tests for edge cases
-2. Add JSDoc to all new public functions
-3. Scan for N+1 query patterns in the API layer"
-```
-
-Codex opens a PR with these changes. You review and merge while continuing other work.
-
-## Cost and Token Efficiency: Optimizing Your Stack
-
-Running three AI coding tools sounds expensive. In practice, the token efficiency differences mean you often spend less than running a single tool naively, because you're using each tool only for work it handles cheaply.
-
-**Real cost comparison for a typical 8-hour feature build:**
-
-| Task | Claude Code | Copilot | Codex |
-|------|-------------|---------|-------|
-| Architecture planning | ~$0.50 | Not suitable | Not suitable |
-| Inline completions (full session) | ~$8.00 | $10/month flat | Not suitable |
-| Test generation (500 tests) | ~$3.00 | Not suitable | ~$0.75 |
-| Documentation pass | ~$1.50 | Not suitable | ~$0.40 |
-
-The efficiency gains from using the right tool for each task are significant. Claude Code's 5.5x token advantage over Cursor means you spend 82% less on the deep reasoning tasks. Codex's 4x batch efficiency over Claude Code means you spend 75% less on test and doc generation.
-
-**Practical cost floor for the full stack:** Copilot is a flat $10–19/month. Claude Code usage for a senior developer running 3–4 architecture sessions daily typically runs $30–80/month. Codex for async batch work adds another $10–30/month. Total: $50–130/month for what was previously a 4x slower workflow.
-
-## Advanced Pattern: Four Parallel Agents on a Single Feature
-
-The four-agent parallel pattern is the most productive single pattern you can add to your workflow today. It works best for feature work where you can draw clean interfaces upfront — the database schema is the contract for the API, the API contract drives the UI, and the test contract covers all three.
-
-The setup:
-
-```bash
-# Setup script: init_parallel_feature.sh
-FEATURE=$1
-git worktree add ../feat-db-${FEATURE} feat/db-${FEATURE}
-git worktree add ../feat-api-${FEATURE} feat/api-${FEATURE}
-git worktree add ../feat-ui-${FEATURE} feat/ui-${FEATURE}
-git worktree add ../feat-tests-${FEATURE} feat/tests-${FEATURE}
-
-echo "Worktrees ready. Start agents in:"
-echo "  ../feat-db-${FEATURE}"
-echo "  ../feat-api-${FEATURE}"
-echo "  ../feat-ui-${FEATURE}"
-echo "  ../feat-tests-${FEATURE}"
-```
-
-Run this as `./init_parallel_feature.sh notifications`, then open four Cursor windows. The key discipline: each agent works strictly within its layer's scope. The API agent should not touch the database migration files, even if it notices a schema issue — that gets logged as a comment and fixed in the database branch.
-
-Merge order matters: database first (no dependencies), then API (depends on database), then UI (depends on API), then tests (depends on all three). Each merge should be green CI before the next layer merges.
-
-## Common Pitfalls and How to Avoid Them
-
-**Context pollution across agents**: The most common failure mode is an agent in one worktree reading files from another worktree and generating conflicting changes. Fix: configure `.claude/settings.json` in each worktree to scope `allowedPaths` to that worktree's directory only.
-
-**Premature interface divergence**: When the API agent and UI agent both make assumptions about the interface contract and diverge during parallel work. Fix: use Claude Code to generate a strict OpenAPI spec before starting parallel work, and point both agents at it.
-
-**Token runaway on large codebases**: Queuing deep-context reasoning tasks repeatedly on the same large codebase. Fix: use Claude Code once per session for repository-level context, then scope follow-up tasks to specific files using `--include` flags.
-
-**Merge conflict avalanche**: All four agents finish simultaneously and you get overlapping changes. Fix: stagger agent completion by 15–20 minutes using natural dependency ordering — start the database agent first, API 20 minutes later, UI 30 minutes after that.
-
-**Copilot completions conflicting with agent work**: Copilot suggests completions that conflict with what the parallel Claude Code agent is generating. Fix: disable Copilot inline suggestions when Claude Code is actively working on the same file (keyboard shortcut `Ctrl+Shift+P → Copilot: Pause`).
-
-## FAQ
-
-**Can I run Claude Code and Cursor at the same time?**
-Yes, and this is a common production setup. Claude Code runs in the terminal (Claude Code CLI) while Cursor handles the IDE editing layer. They operate in different contexts — Claude Code sees your whole repository, Cursor focuses on open files. Use `git worktrees` if they'll be writing to the same files simultaneously.
-
-**What's the minimum team size where multi-agent workflows make sense?**
-Solo developers see gains immediately from the async layer alone — queue a Codex test generation task and it runs while you work. The parallel worktree pattern is most efficient with at least two reviewers, since each merged branch needs a code review before the next layer merges.
-
-**How do I prevent agents from overwriting each other's work?**
-Git worktrees are the main isolation mechanism. Each agent gets its own branch and filesystem scope. Within a single branch, use `allowedPaths` configuration in `.claude/settings.json` to restrict each agent to its layer's directories.
-
-**Does this workflow work with monorepos?**
-Yes, and it works especially well. Monorepos have clear directory-based layer separation (e.g., `packages/api`, `packages/ui`, `packages/db`). Each worktree agent gets scoped to its package directory. The database schema contract shared between packages is the natural synchronization point.
-
-**What happens when Codex generates tests that don't match the actual implementation?**
-Codex tests fail CI, which is the correct failure mode — it means the interface contract wasn't fully specified. Fix the test to match the implementation (or the implementation to match the test) before merging. This is actually a feature: Codex tests that fail reveal undocumented edge cases in your implementation.
+- [Why an in-process retry duplicates a committed effect](/posts/agent-tool-retry-duplicate-side-effects-2026/) — the 650-trial fixture behind the retry rows.
+- [Why a restarted agent loop replays the step it already finished](/posts/agent-crash-restart-step-replay-2026/) — the 84-run matrix behind the restart rows.
