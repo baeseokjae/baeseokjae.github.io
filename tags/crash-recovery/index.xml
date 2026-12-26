@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Crash Recovery on RockB</title><link>https://baeseokjae.github.io/tags/crash-recovery/</link><description>Recent content in Crash Recovery on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Fri, 25 Dec 2026 16:05:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/crash-recovery/index.xml" rel="self" type="application/rss+xml"/><item><title>How to resume a multi-agent coding workflow safely</title><link>https://baeseokjae.github.io/posts/multi-agent-coding-workflow-2026/</link><pubDate>Mon, 01 Jun 2026 02:41:10 +0000</pubDate><guid>https://baeseokjae.github.io/posts/multi-agent-coding-workflow-2026/</guid><description>A stalled worker either repeats a committed side effect or replays a finished step. A worked checklist from a 650-trial retry fixture and an 84-run restart matrix.</description><content:encoded><![CDATA[<p>A coding subagent stalls on the <code>POST</code> that files a review comment. Nothing comes back. You have two buttons — retry the call, or kill the worker and start it again — and they fail in opposite directions: a retry can repeat an effect the server already committed, while a restart can replay a step your own workflow already finished. The decision rests on one question: does a durable record of this call exist, and was it written before the request left? If you check only one thing, read the effect store under the original call key before pressing either button.</p>
+<p>This page is that decision, worked as a table. The retry half comes from a 650-trial fault-injection fixture — <a href="/posts/agent-tool-retry-duplicate-side-effects-2026/">the in-process retry measurement that separates a stall before the commit from a stall after it</a> — and the restart half from <a href="/posts/agent-crash-restart-step-replay-2026/">the restart measurement where a completed-step transcript and a done-first journal both duplicated the interrupted write</a>. Both are single-host loopback fixtures with SQLite, not vendor endpoints, and the last section says exactly what they cannot answer.</p>
+<h2 id="why-a-multi-agent-workflow-makes-this-harder">Why a multi-agent workflow makes this harder</h2>
+<p>In a single-process agent, &ldquo;resume&rdquo; is a property of one loop and one transcript. Split the work across subagents and the transcript stops being the durable record: each subagent runs in its own context window with its own system prompt, tool access and permission rules, as <a href="https://docs.claude.com/en/docs/claude-code/sub-agents">Claude Code&rsquo;s subagent documentation</a> describes. The orchestrator can see that a worker stopped, but it cannot see what the worker&rsquo;s tool call did at the server.</p>
+<p>Durable-execution engines treat that history as the product — a Temporal application persists its execution history through an SDK (<a href="https://docs.temporal.io/encyclopedia/architecture/temporal-sdks">Temporal SDK architecture</a>) — and the AWS Builders&rsquo; Library makes the same assumption from the other side, putting the burden on &ldquo;the controlling process to shepherd all decomposed services into a known good state&rdquo; (<a href="https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/">making retries safe with idempotent APIs</a>). An agent loop that stores only completed steps holds a weaker record than either.</p>
+<p>Git worktrees do not close the gap. They isolate files and branches, which is why parallel implementation agents do not collide in the repository; they say nothing about a comment, a ticket, a deployment or a payment that landed outside it. The side effects that survive a crash are the ones outside version control, and those are the ones the resume decision is about.</p>
+<h2 id="two-failure-shapes-that-look-identical">Two failure shapes that look identical</h2>
+<p>Both shapes present the same way: no response, a worker that may or may not be alive, and a step whose status you cannot see.</p>
+<p>The first is a repeated side effect on retry. The process survives, the timeout fires, and the retry path mints a new request identity for what is logically the same call. In the 650-trial fixture the server held the commit for 0.35 s against a 0.12 s client timeout: when the stall followed the commit, a blind fresh key duplicated in all 50 trials and left 100 committed effects for 50 calls. When the timeout fired before the server began execution, the same policy duplicated in none of 50.</p>
+<p>The second is a step replay after restart. Here the process is gone and the new one starts with only what reached durable storage. In the 84-run matrix the effect server had already committed the row and returned a response before the SIGKILL, so what died unrecorded was the client&rsquo;s knowledge, not the effect. A loop that resumed from its completed-step transcript, or from a journal that wrote the done record after the effect, duplicated in 5 of 5 trials at both post-commit kill points. Only a key persisted before the call turned the replay into a no-op: 0 of 5.</p>
+<p>The external difference is invisible. The internal difference is the same in both cases: the durable key was minted after the effect instead of before it.</p>
+<h2 id="the-worked-recovery-checklist">The worked recovery checklist</h2>
+<table>
+	<thead>
+			<tr>
+					<th>What you can observe</th>
+					<th>What it licenses</th>
+					<th>Measured evidence</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>Client timeout, worker alive, the retry path mints the key</td>
+					<td>Nothing. Retrying now will duplicate the committed effect; reconcile first</td>
+					<td><code>a_blind_new_key</code>, post-commit cell: 50/50 duplicate, 100 effects</td>
+			</tr>
+			<tr>
+					<td>The failure arrived before the server began execution</td>
+					<td>Retry is safe for that call</td>
+					<td><code>a_blind_new_key</code>, pre-commit cell: 0/50 duplicate, 0 effects</td>
+			</tr>
+			<tr>
+					<td>The original call id was persisted before the request and is reused</td>
+					<td>Repeat the call; the store returns the first result</td>
+					<td><code>b_reuse_key</code> 0/50 and <code>c_arg_hash_dedupe</code> 0/50 after the commit</td>
+			</tr>
+			<tr>
+					<td>Worker died; the journal holds an intent record and no done record</td>
+					<td>Treat as unknown, not failed. Read the effect store by key before re-executing</td>
+					<td><code>intent_reconcile</code> at K1/K2: 0/5 duplicate, 3 POSTs per trial</td>
+			</tr>
+			<tr>
+					<td>Worker died; the journal&rsquo;s done record was written after the effect</td>
+					<td>Still may duplicate — the kill can land between the two writes</td>
+					<td><code>done_first</code> at K1/K2: 5/5 duplicate</td>
+			</tr>
+			<tr>
+					<td>No durable journal at all</td>
+					<td>Assume replay and duplicate, whatever the transcript says</td>
+					<td><code>no_journal</code> at K1/K2: 5/5 duplicate</td>
+			</tr>
+			<tr>
+					<td>You refuse to retry and cannot read the store</td>
+					<td>Zero duplicates, but the effect may stand and the client stays blind</td>
+					<td><code>d_no_retry</code>: 0/50 duplicate, 50 effects from 50 calls, 1.0 attempt</td>
+			</tr>
+	</tbody>
+</table>
+<p>The order of the six rules that follow from those rows matters more than any single one:</p>
+<ol>
+<li>Persist the call key before the request, never in the retry path. A key minted after the stall cannot be reused by the retry, and a key minted by the restarted process cannot match the original call.</li>
+<li>Treat an intent with no done record as unknown. Do not delete it and do not mint a new key for the same step; that is exactly the cell where <code>intent_first</code> and <code>intent_reconcile</code> held duplicates at 0 of 5.</li>
+<li>Read the effect store by key on start, before re-executing. This is what <code>intent_reconcile</code> did to cut requests, and it is the only signal available when the store is not perfectly idempotent.</li>
+<li>Never let the key expire before the intent does. A key lifetime shorter than the retry window turns a deduplicated retry back into a new operation, and neither fixture measured expiry.</li>
+<li>Bound intent lifetime and alert on orphans. An intent that is days old is a stuck workflow or a bug; both need a human, not another automatic pass.</li>
+<li>Keep the two writes in a known order even though they cannot share a transaction. The effect store and the journal are separate commits, and a crash between them is precisely why the unknown state exists — SQLite&rsquo;s own definition, that &ldquo;either all database changes within a single transaction occur or none of them occur&rdquo;, is the guarantee you do not get across two stores (<a href="https://www.sqlite.org/atomiccommit.html">SQLite atomic commit</a>).</li>
+</ol>
+<p>The vendor contract is worth reading as the design you are imitating, not as a property you inherit. For API v1, Stripe saves the status code and body of the first request made with a given idempotency key once endpoint execution begins and returns that saved response to repeats, including <code>500</code> errors — the key is client-generated, and the stored response is what makes the repeat safe (<a href="https://docs.stripe.com/api/idempotent_requests">Stripe idempotent requests</a>). <code>POST</code> and <code>PATCH</code> carry no protocol-level idempotency, and the header that would add it is still an Internet-Draft, <code>draft-ietf-httpapi-idempotency-key-header-09</code>, published 2026-11-21 and expiring 2027-05-25 (<a href="https://datatracker.ietf.org/doc/html/draft-ietf-httpapi-idempotency-key-header">IETF Idempotency-Key draft</a>). Timeouts, retries and backoff are inherited by any resumed loop, but none of the three reports whether the effect landed (<a href="https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/">AWS timeouts, retries and backoff</a>).</p>
+<h2 id="where-read-back-helps-and-where-it-does-not">Where read-back helps and where it does not</h2>
+<p>Read-back on start is cheap and it reduced requests, not duplicates: <code>intent_reconcile</code> matched the persisted-key policy&rsquo;s zero duplicates but issued 3 POSTs per trial instead of 4. In that fixture the effect store already deduplicated by key, so the read-back was never load-bearing. It becomes load-bearing where the store may not deduplicate or where the key can expire — both of which are outside what was measured, and both of which are common in real multi-agent stacks, where the third-party API on the other end is the one writing the idempotency contract.</p>
+<p>The same asymmetry applies to the no-retry option in the table. It produces zero duplicates because it issues no second request; the effect is still written and the client still does not know. That row is only safe with an out-of-band check of the store, which the retry fixture did not implement.</p>
+<h2 id="what-the-fixtures-cannot-tell-you">What the fixtures cannot tell you</h2>
+<p>Both experiments run on one host against a loopback server backed by SQLite, with a single client process. Every kill in the restart matrix landed on step 1 — the harness declares a <code>KILL_STEP</code> constant and never reads it — so K1 and K2 realise one post-commit ordering rather than four distinct ones, and no cell achieved a genuine in-flight pre-commit kill. That means the hardest real case, a step whose outcome was unknown at the moment of death, was not observed; the reconcile policy was exercised only where the effect was already committed.</p>
+<p>Also untested: concurrent resume of several workers against the same store, key expiry, key-store loss, non-idempotent servers, truncated journals, and a kill during the resume path itself. Context cost is reported in characters, not tokens — 1,920 characters on the first attempt against 5,640 with one retry — so no per-call price is asserted. Nothing here characterises a vendor endpoint, a load balancer or a multi-region retry path.</p>
+<p>The checklist is therefore a decision procedure with measured cells behind each row, not a guarantee. The rule that survives both fixtures is narrow and portable: write the key before the call, treat intent-without-done as unknown, and make the resume path read the effect store instead of trusting the transcript.</p>
+<p>The full table is published as a standalone file — every row lists the cell that supports it and the cell it cannot support, plus the recomputed totals and the carried-forward limits: <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/multi-agent-coding-workflow-2026/recovery-decision-table.md">recovery-decision-table.md</a>. You can re-derive every number in it: <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/multi-agent-coding-workflow-2026/recompute_recovery.py">recompute_recovery.py</a> pins the SHA-256 of both upstream records, asserts all 28 quoted cells and emits a deterministic report, so running <code>python3 research/evidence/multi-agent-coding-workflow-2026/recompute_recovery.py --root .</code> from the repository root and getting exit status 0 means the table still matches the ledgers. Its output for this revision is <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/multi-agent-coding-workflow-2026/recomputed.json">recomputed.json</a>, and <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/multi-agent-coding-workflow-2026/method.md">method.md</a> says which cells the script covers and which limits it cannot test. The 650-row retry ledger and the 84-run restart matrix it aggregates are the ones already published with the two experiments.</p>
+<h2 id="related">Related</h2>
+<ul>
+<li><a href="/posts/agent-tool-retry-duplicate-side-effects-2026/">Why an in-process retry duplicates a committed effect</a> — the 650-trial fixture behind the retry rows.</li>
+<li><a href="/posts/agent-crash-restart-step-replay-2026/">Why a restarted agent loop replays the step it already finished</a> — the 84-run matrix behind the restart rows.</li>
+</ul>
+]]></content:encoded></item></channel></rss>
