@@ -1,4 +1,4 @@
-"""External liveness observation. A durable intent prevents uncertain resends.
+"""External liveness observation. Record transitions without sending notifications.
 
 Only timestamps and fixed alert codes are public. No credentials, task contents,
 host paths, IP addresses or raw exception messages are included in the ledger.
@@ -9,7 +9,6 @@ import json
 import os
 import re
 import urllib.error
-import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -105,45 +104,27 @@ def conditions(heartbeat, site_ok, at):
     return sorted(set(alerts))
 
 
-def deliver(previous, alerts, at, repo, save, send, *, drill=False):
-    """Serialized workflow is the sole delivery-ledger writer.
-
-    Save intent before sending. A response loss, including after Telegram accepts
-    the message, must never produce an automatic resend of the same transition.
-    """
+def observe(previous, alerts, at, repo, save, *, drill=False):
+    """Keep incident history and accept ledgers from the former sender."""
     alerts = sorted(set(alerts))
     if any(x not in ALERTS | EXTERNAL for x in alerts):
         raise ValueError('Unrecognized public alert code')
     if previous is not None:
         if (previous.get('version') != 1 or previous.get('repository') != repo
                 or previous.get('drill') != drill
-                or previous.get('status') not in ('quiet', 'sent', 'delivery_unknown')
+                or previous.get('status') not in ('quiet', 'sent', 'delivery_unknown', 'observed')
                 or not isinstance(previous.get('alerts'), list)):
             raise ValueError('Invalid notification ledger')
         if previous['alerts'] == alerts:
-            return {'status': previous['status'], 'changed': False,
+            return {'status': 'observed', 'changed': False,
                     'incident_id': previous.get('incident_id'), 'alerts': alerts}
     event_at = at.isoformat()
     incident = (previous or {}).get('incident_id') if (previous or {}).get('alerts') else None
     incident = incident or hashlib.sha256((repo + event_at + str(drill)).encode()).hexdigest()[:16]
     value = {'version': 1, 'repository': repo, 'drill': drill, 'incident_id': incident,
-             'at': event_at, 'alerts': alerts, 'status': 'delivery_unknown'}
-    if previous is None and not alerts:
-        value['status'] = 'quiet'
-        save(value)
-        return {**value, 'changed': False}
+             'at': event_at, 'alerts': alerts, 'status': 'observed'}
     save(value)
-    label = '[시험 / 실제 장애 아님] ' if drill else ''
-    heading = '블로그 운영 상태 변경' if alerts else '블로그 운영 감시: 회복 확인'
-    text = label + heading + '\n사건: ' + incident + '\n'
-    text += '\n'.join('- ' + a for a in alerts) if alerts else '현재 확인된 장애 신호가 해소되었습니다.'
-    text += '\n확인 시각(UTC): ' + event_at + '\nhttps://baeseokjae.github.io/'
-    response = send(text)
-    if not response.get('ok') or not isinstance(response.get('result', {}).get('message_id'), int):
-        raise ValueError('Telegram delivery not confirmed')
-    value = {**value, 'status': 'sent', 'telegram_message_id': response['result']['message_id']}
-    save(value)
-    return {**value, 'changed': True}
+    return {**value, 'changed': previous is not None or bool(alerts)}
 
 
 def site_alive():
@@ -157,13 +138,6 @@ def site_alive():
         except (OSError, ValueError):
             pass
     return False
-
-
-def telegram(text):
-    body = urllib.parse.urlencode({'chat_id': os.environ['TELEGRAM_CHAT_ID'], 'text': text}).encode()
-    req = urllib.request.Request('https://api.telegram.org/bot' + os.environ['TELEGRAM_BOT_TOKEN'] + '/sendMessage', data=body)
-    with urllib.request.urlopen(req, timeout=20) as response:
-        return json.load(response)
 
 
 def main():
@@ -189,17 +163,14 @@ def main():
         nonlocal exists
         write_ledger(repo, name, os.environ['GITHUB_SHA'], value, exists)
         exists = True
-    result = deliver(previous, alerts, at, repo, save, telegram, drill=drill != 'none')
+    result = observe(previous, alerts, at, repo, save, drill=drill != 'none')
     Path('operations-receipt.json').write_text(json.dumps({'observed_at': at.isoformat(), 'publication':publication, **result}, indent=2) + '\n')
     print(json.dumps({'status': result['status'], 'changed': result['changed'], 'alerts': alerts}))
-    if result['status'] == 'delivery_unknown':
-        raise SystemExit('Delivery remains uncertain; no automatic resend')
 
 
 if __name__ == '__main__':
     try:
         main()
     except Exception as exc:
-        # HTTP error URLs can contain Telegram credentials; never print them.
         Path('operations-receipt.json').write_text(json.dumps({'status': 'unverified', 'error_type': type(exc).__name__}) + '\n')
         raise SystemExit('Operations monitor needs investigation: ' + type(exc).__name__)
