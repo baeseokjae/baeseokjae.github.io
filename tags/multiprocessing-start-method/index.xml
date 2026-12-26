@@ -1,0 +1,207 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Multiprocessing Start Method on RockB</title><link>https://baeseokjae.github.io/tags/multiprocessing-start-method/</link><description>Recent content in Multiprocessing Start Method on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Fri, 25 Dec 2026 00:29:00 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/multiprocessing-start-method/index.xml" rel="self" type="application/rss+xml"/><item><title>Hangs Before the First Log Line: What fork() Does to a Lock Your Agent's Child Inherits (2026)</title><link>https://baeseokjae.github.io/posts/agent-fork-inherited-lock-hang-2026/</link><pubDate>Wed, 23 Dec 2026 16:30:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-fork-inherited-lock-hang-2026/</guid><description>A 55-cell fixture on one Linux host: a child forked while another thread held a plain threading.Lock never acquired it (5 of 5, killed at a 6 s cap), children started by spawn or forkserver built their own lock and acquired it in 0.11-0.23 s, sqlite3 and imports were unaffected, and CPython&amp;#39;s logging lock - the expected culprit - re-initialises itself in the child instead.</description><content:encoded><![CDATA[<p>A supervisor forks a worker per task, the worker comes back with no output, and the task is marked failed with a message that says the model produced nothing. The child is not idle because it is thinking. In the measured case below it is blocked on a lock it inherited in a locked state, at a line it never reached, and it will stay there until something kills it.</p>
+<p>The direct answer: <code>fork()</code> copies the parent&rsquo;s memory, including the state of every lock, but only the thread that called <code>fork()</code> survives into the child. A lock that another thread was holding at that instant is copied <em>locked</em> and has no owner left to release it. The child&rsquo;s first call into anything guarded by that lock blocks forever, and blocking is silent by design: no exception, no exit code, no log line. What makes this diagnosis hard is that the obvious suspect is innocent. CPython&rsquo;s logging module re-initialises its locks in the child through <code>os.register_at_fork</code>, so a logging call after a fork does get through — in the probe reported below, both children that logged and then tried the inherited lock wrote their log line before they hung — and the lock that hangs your child is a <code>threading.Lock</code> your own code created, such as a pool guard, an exporter lock, a cache mutex or a <code>Condition</code> behind a queue, not the logging module&rsquo;s.</p>
+<p>Two sentences separate this from the nearest published failures on this site. In <a href="https://baeseokjae.github.io/posts/agent-log-rotation-open-fd-2026/">agent-log-rotation-open-fd-2026</a> and <a href="https://baeseokjae.github.io/posts/agent-shell-cwd-state-leak-2026/">agent-shell-cwd-state-leak-2026</a> the child inherits a file descriptor or a working directory that is wrong but still usable, and <a href="https://baeseokjae.github.io/posts/nightly-agent-scheduler-overlap-2026/">nightly-agent-scheduler-overlap-2026</a> compares guards that decide which of two healthy processes runs; here the child is handed a mutex that can never be unlocked, so it stops before its first observable action and every external signal says &ldquo;no output&rdquo;.</p>
+<h2 id="what-fork-copies-and-what-it-does-not">What fork() copies and what it does not</h2>
+<p><code>fork()</code> duplicates the calling process. The <code>os.fork()</code> page is unusually blunt about what that means once threads exist: &ldquo;Even in code that appears to work, it has never been safe to mix threading with <code>os.fork()</code> on POSIX platforms. The CPython runtime itself has always made API calls that are not safe for use in the child process when threads existed in the parent (such as malloc and free)&rdquo; (<a href="https://docs.python.org/3/library/os.html#os.fork">os.fork</a>). Since 3.12 the call also warns at runtime: &ldquo;If Python is able to detect that your process has multiple threads, os.fork() now raises a DeprecationWarning&rdquo;, and the measurement run recorded that warning in its own output as &ldquo;This process (pid=&hellip;) is multi-threaded, use of fork() may lead to deadlocks in the child.&rdquo;</p>
+<p>The <code>multiprocessing</code> documentation says the same thing about its <code>fork</code> start method and adds the operational consequence that changed in 3.14: &ldquo;The child process, when it begins, is effectively identical to the parent process. All resources of the parent are inherited by the child process. Note that safely forking a multithreaded process is problematic&rdquo; and &ldquo;Changed in version 3.14: This is no longer the default start method on any platform. Code that requires fork must explicitly specify that via <code>get_context()</code> or <code>set_start_method()</code>&rdquo; (<a href="https://docs.python.org/3/library/multiprocessing.html#contexts-and-start-methods">contexts and start methods</a>).</p>
+<p>&ldquo;All resources&rdquo; is the whole mechanism. A lock is a word in memory that records its owner, plus the behaviour a thread follows when the word says someone else owns it. The fork copies that word in whatever state it held at that instant; if another thread was inside the critical section, the copy says locked. Threads are not copied the same way: only the forking thread continues in the child, so every other thread&rsquo;s stack, and its claim on the lock, are simply not there. The child therefore inherits a lock that is <em>locked</em> and a process that contains no thread able to unlock it — a permanent state, not a race with a bad outcome.</p>
+<p>The other start methods do not share this. Under <code>spawn</code> the parent starts a fresh interpreter: &ldquo;The child process will only inherit those resources necessary to run the process object&rsquo;s run() method. In particular, unnecessary file descriptors and handles from the parent process will not be inherited&rdquo; (<a href="https://docs.python.org/3/library/multiprocessing.html#contexts-and-start-methods">contexts and start methods</a>). Under <code>forkserver</code> a server process is started early and later children are forked from that server, not from your threaded parent. Neither copies your live mutexes.</p>
+<h2 id="reproduce-it-deterministically">Reproduce it deterministically</h2>
+<p>Production hits this when a fork lands inside another thread&rsquo;s critical section. Waiting for that interleaving is not a test; holding the lock across the fork on purpose is. The fixture used here does the same thing in three calls, simplified from <code>scripts/fork_lock_fixture.py</code>:</p>
+<pre tabindex="0"><code>LOCK = threading.Lock()          # module global; copied locked into the child
+HOLD = threading.Event()
+
+def hold_lock_thread():
+    LOCK.acquire()
+    HOLD.set()
+    RELEASE.wait(30)             # release only after the child is gone
+</code></pre><p>The parent starts that thread, waits on <code>HOLD</code> so the lock is provably held, then calls <code>os.fork()</code>. The child&rsquo;s first action is <code>LOCK.acquire()</code> with no timeout. Each arm runs as a separate child process of the runner under a 25 s external cap, and inside that cell the child is reaped with a <code>waitpid(WNOHANG)</code> poll against a 6 s deadline, then <code>SIGKILL</code>ed. The child also arms <code>faulthandler.dump_traceback_later(3.0)</code> so a hang leaves its own stack behind rather than a silent corpse.</p>
+<p>That design is the first lesson of the run: a probe that deadlocks the parent process reports nothing and proves nothing. Every cell here is its own process, so a hang is recorded as an outcome with a wall time rather than as a stuck terminal.</p>
+<p>Ten arms, five repetitions each, plus a five-cell rerun of one defective arm — 55 cells in total, on Linux 7.0.0-1020-oracle aarch64 with CPython 3.12.3, 2 CPUs, ext4, 2026-12-23 16:25-16:29 UTC:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Arm</th>
+					<th>Parent thread state at fork</th>
+					<th>Start method</th>
+					<th>Child&rsquo;s first action</th>
+					<th>Outcome</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>fork_lock_held_blocking</code></td>
+					<td>helper thread holds the lock</td>
+					<td><code>os.fork()</code></td>
+					<td><code>LOCK.acquire()</code></td>
+					<td>5 of 5 hung; killed at 6.006-6.023 s; no exit code</td>
+			</tr>
+			<tr>
+					<td><code>fork_lock_held_nonblocking</code></td>
+					<td>helper thread holds the lock</td>
+					<td><code>os.fork()</code></td>
+					<td><code>LOCK.acquire(False)</code></td>
+					<td>5 of 5 exited 3 (&ldquo;not acquired&rdquo;) in 0.025-0.032 s</td>
+			</tr>
+			<tr>
+					<td><code>fork_busy_thread_no_lock</code></td>
+					<td>busy thread, no lock</td>
+					<td><code>os.fork()</code></td>
+					<td><code>LOCK.acquire(False)</code></td>
+					<td>5 of 5 exited 0 in 0.010-0.040 s</td>
+			</tr>
+			<tr>
+					<td><code>fork_no_thread_control</code></td>
+					<td>no threads</td>
+					<td><code>os.fork()</code></td>
+					<td><code>LOCK.acquire(False)</code></td>
+					<td>5 of 5 exited 0 in 0.021-0.024 s</td>
+			</tr>
+			<tr>
+					<td><code>fork_lock_held_sqlite</code></td>
+					<td>helper thread holds the lock</td>
+					<td><code>os.fork()</code></td>
+					<td><code>sqlite3</code> connect, create, insert, commit</td>
+					<td>5 of 5 exited 0 in 0.023-0.045 s</td>
+			</tr>
+			<tr>
+					<td><code>fork_lock_held_import</code></td>
+					<td>helper thread holds the lock</td>
+					<td><code>os.fork()</code></td>
+					<td>import <code>json.decoder</code>, <code>urllib.parse</code>, <code>sqlite3</code>, <code>http.client</code></td>
+					<td>5 of 5 exited 0 in 0.044-0.066 s</td>
+			</tr>
+			<tr>
+					<td><code>spawn_lock_held_blocking</code></td>
+					<td>helper thread holds the lock</td>
+					<td>spawn</td>
+					<td><code>LOCK.acquire()</code></td>
+					<td>5 of 5 exited 0 in 0.114-0.155 s</td>
+			</tr>
+			<tr>
+					<td><code>forkserver_lock_held_blocking</code></td>
+					<td>helper thread holds the lock</td>
+					<td>forkserver</td>
+					<td><code>LOCK.acquire()</code></td>
+					<td>5 of 5 exited 0 in 0.123-0.228 s</td>
+			</tr>
+			<tr>
+					<td><code>spawn_no_thread_control</code></td>
+					<td>no threads</td>
+					<td>spawn</td>
+					<td><code>LOCK.acquire()</code></td>
+					<td>5 of 5 exited 0 in 0.117-0.178 s</td>
+			</tr>
+			<tr>
+					<td><code>fork_logging_lock_held</code></td>
+					<td>thread inside a slow logging handler</td>
+					<td><code>os.fork()</code></td>
+					<td><code>logging.info(&quot;child-first-line&quot;)</code></td>
+					<td>10 cells over two passes, all recorded &ldquo;hung&rdquo;; invalid for the lock claim, explained below</td>
+			</tr>
+	</tbody>
+</table>
+<p>Two readouts turn those rows from &ldquo;a slow machine&rdquo; into a mechanism.</p>
+<p>The non-blocking control is decisive: <code>LOCK.acquire(False)</code> returned &ldquo;not acquired&rdquo; in 5 of 5 arms in 0.025-0.032 s. The child was running Python, could execute code, and could read the lock word — and the word said held. If the hang were general post-fork slowness, that arm would have been slow too; it was not. The blocking arm waited the full six seconds and was killed.</p>
+<p>The second readout is the child&rsquo;s own stack, dumped three seconds after the fork by <code>faulthandler.dump_traceback_later</code>. This is a truncated excerpt of the recorded dump, not the whole thing:</p>
+<pre tabindex="0"><code>Timeout (0:00:03)!
+Thread 0x0000ea29eda13720 (most recent call first):
+  File &#34;&lt;TMPDIR&gt;/cell.py&#34;, line 53 in child_acquire_blocking
+  File &#34;&lt;TMPDIR&gt;/cell.py&#34;, line 100 in run_fork_cell
+  File &#34;&lt;TMPDIR&gt;/cell.py&#34;, line 187 in arm
+  ... 2 frames omitted (main at line 240, then the module body)
+</code></pre><p>Line 53 is the <code>LOCK.acquire()</code> call; lines 100 and 187 are the calls that lead to it. The record stores each dump&rsquo;s head cut at 400 characters, so the frame list above is the top of a longer stack: the omitted frames are <code>main</code> at line 240 and the module body, and the <code>... 2 frames omitted</code> line is this article&rsquo;s annotation rather than fixture output. The path says <code>cell.py</code> because the recorded run invoked the fixture under that filename; the published <code>fork_lock_fixture.py</code> is the same file, which is why the line numbers match it. All five hanging cells stop at that line: one thread, parked inside <code>acquire</code>, with no work in progress and nothing queued to report. <code>faulthandler.dump_traceback_later(timeout, repeat=False, file=...)</code> is documented to &ldquo;Dump the tracebacks of all threads, after a timeout of timeout seconds&rdquo; and to call <code>_exit()</code> with status 1 if <code>exit</code> is true (<a href="https://docs.python.org/3/library/faulthandler.html#faulthandler.dump_traceback_later">faulthandler</a>); in the fixture it writes to a file that stays open, which the documentation requires.</p>
+<h2 id="which-locks-are-actually-at-risk">Which locks are actually at risk</h2>
+<p>The expected culprit did not reproduce. CPython&rsquo;s logging module protects itself, and the way it does so is the pattern worth copying. The <code>logging</code> documentation describes the locking first: &ldquo;It achieves this through using threading locks; there is one lock to serialize access to the module&rsquo;s shared data, and each handler also creates a lock to serialize access to its underlying I/O&rdquo; (<a href="https://docs.python.org/3/library/logging.html#thread-safety">logging thread safety</a>). The 3.12 source then shows the defence, under the comment &ldquo;Prevent a held logging lock from blocking a child from logging.&rdquo; (<a href="https://raw.githubusercontent.com/python/cpython/3.12/Lib/logging/__init__.py">logging/<strong>init</strong>.py, CPython 3.12 branch</a>):</p>
+<pre tabindex="0"><code>def _after_at_fork_child_reinit_locks():
+    for handler in _at_fork_reinit_lock_weakset:
+        handler._at_fork_reinit()
+    # _acquireLock() was called in the parent before forking.
+    # The lock is reinitialized to unlocked state.
+    _lock._at_fork_reinit()
+
+os.register_at_fork(before=_acquireLock,
+                    after_in_child=_after_at_fork_child_reinit_locks,
+                    after_in_parent=_releaseLock)
+</code></pre><p><code>os.register_at_fork</code> is the public hook this relies on: &ldquo;Register callables to be executed when a new child process is forked using os.fork() or similar process cloning APIs &hellip; after_in_child is a function called from the child process&rdquo; (<a href="https://docs.python.org/3/library/os.html#os.register_at_fork">os.register_at_fork</a>). The logging module registers three callbacks: take the module lock before forking, release it in the parent, and <em>re-initialise</em> it — and every registered handler&rsquo;s lock — in the child.</p>
+<p>Measured, that defence holds. A separate two-repetition probe (<a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-fork-inherited-lock-hang-2026/scripts/probe_logging_vs_own_lock.py">probe_logging_vs_own_lock.py</a>, rows in <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-fork-inherited-lock-hang-2026/results/probe.jsonl">probe.jsonl</a>, re-run 2026-12-25T00:26Z) forks a child that writes one log line and then, on one of its two sides, acquires the inherited own lock. On the own-lock side both children wrote the log line and then hung: 2 of 2, killed at 6.006 s and 6.007 s, stack in <code>LOCK.acquire</code>. On the logging-only side, where the child logs and exits, both trials exited 0 in 0.023 s with the log line present. So the child can log, and cannot acquire your lock. Those are different facts and only one of them is fatal.</p>
+<p>The logging arm in the main table is the one that got this wrong, and it is kept in the record rather than edited out. Its parent thread sat inside a handler whose <code>emit</code> calls <code>time.sleep(60)</code> (line 198 of the fixture), so that handler is also on the path of the child&rsquo;s <em>own</em> log call: every one of those children stopped in <code>emit</code>, at that same line, never reaching <code>acquire</code>. Ten cells, all recorded as hung, all marked invalid for the lock claim, all still in <code>arms.jsonl</code>. One detail in that arm is unexplained and stays that way: pass 1 recorded four of its five cells with a child exit code of 0 even though each hung at the deadline, and the published fixture cannot produce that, since the child writes its code only after the logging call returns. Rather than guess at a cause, the arm is discarded as unreliable in both passes. The evidence for &ldquo;logging does not deadlock&rdquo; is the source quote above plus the two-repetition probe, not those cells.</p>
+<p>So the risk list follows from who re-initialises. At risk: any <code>threading.Lock</code>, <code>RLock</code> or <code>Condition</code> your process created; a connection-pool guard; a metrics or tracing exporter lock; a cache lock; the internal mutex of a queue that lives in the parent. Not at risk: CPython&rsquo;s logging locks, because of the hook above. The fixture tested one plain <code>threading.Lock</code> and the logging module&rsquo;s own locks, and nothing else; it did not test a real HTTP client pool, an OpenTelemetry exporter or a database driver, so treat the pool and exporter entries as the same mechanism rather than as measurements of those libraries.</p>
+<h2 id="the-four-fixes-and-what-each-one-costs">The four fixes and what each one costs</h2>
+<table>
+	<thead>
+			<tr>
+					<th>Fix</th>
+					<th>What it changes</th>
+					<th>Cost</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>Use <code>spawn</code> or <code>forkserver</code></td>
+					<td>the child never inherits your held locks</td>
+					<td>0.114-0.228 s per child measured, against 0.010-0.066 s for <code>fork</code>; arguments and results must be picklable; the child re-imports your modules</td>
+			</tr>
+			<tr>
+					<td>Fork before starting any thread</td>
+					<td>no lock exists to inherit held</td>
+					<td>startup order becomes a hard constraint, and third-party imports start threads for you</td>
+			</tr>
+			<tr>
+					<td>Rebuild your locks in <code>after_in_child</code></td>
+					<td>your own objects come back unlocked</td>
+					<td>you must construct new objects and reopen connections; C-level mutexes in a library you cannot hook stay locked</td>
+			</tr>
+			<tr>
+					<td>Never hold a lock across a fork</td>
+					<td>removes the window</td>
+					<td>needs an audit of every call site that might fork, including libraries that fork for you</td>
+			</tr>
+	</tbody>
+</table>
+<p><code>spawn</code> is the cheapest correct default and the one the 3.14 change pushes you toward, but it is not free: the measured startup was 0.114-0.228 s against 0.010-0.066 s for the fork arms, so a supervisor that forks a worker per task pays roughly a tenth of a second more each time, and anything passed to the child has to survive pickling. <code>forkserver</code> measured in the same band (0.123-0.228 s) and suits repeated short tasks better, because the server is started once.</p>
+<p>If you keep <code>fork</code>, the <code>register_at_fork</code> fix must <em>rebuild</em> state, not reset a flag. Replacing a locked <code>Lock</code> with a fresh one is fine; reusing a pool whose guard object you merely &ldquo;reset&rdquo; is not, because the connection objects themselves were copied mid-conversation with a server. The realistic hook looks like this:</p>
+<pre tabindex="0"><code>def _rebuild_in_child():
+    global POOL, CACHE
+    POOL = ConnectionPool(size=8)      # new sockets, new guard
+    CACHE = {}
+
+os.register_at_fork(after_in_child=_rebuild_in_child)
+</code></pre><p>That reaches only objects you own. A lock taken inside a C extension, or inside a client library that does not expose an at-fork hook, is out of reach — which is why switching the start method is the more reliable of the two.</p>
+<h2 id="telling-it-apart-at-3-am">Telling it apart at 3 a.m.</h2>
+<p>The distinguishing signal is not &ldquo;the child is stuck&rdquo;; it is <em>where</em> it is stuck combined with how much it produced.</p>
+<table>
+	<thead>
+			<tr>
+					<th>What you observe</th>
+					<th>What it is</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>Child alive, zero output since launch, stack inside <code>acquire</code> or a futex wait</td>
+					<td>inherited lock (this article)</td>
+			</tr>
+			<tr>
+					<td>Child alive, partial output, then silence</td>
+					<td>slow child, blocked network I/O, or a stalled model call</td>
+			</tr>
+			<tr>
+					<td>Child exited with a nonzero code, or an exception in its log</td>
+					<td>neither; read the error</td>
+			</tr>
+	</tbody>
+</table>
+<p>The stack is the part that names the lock, and the child can produce it even when it cannot log. <code>faulthandler.dump_traceback_later(3.0, repeat=False, file=handle)</code> armed at the top of the child body costs three lines and survives a deadlock, provided the file handle stays open until the dump happens. From outside, three commands narrow it:</p>
+<pre tabindex="0"><code>cat /proc/&lt;pid&gt;/status | grep -E &#39;State|Threads&#39;
+cat /proc/&lt;pid&gt;/wchan
+py-spy dump --pid &lt;pid&gt;
+</code></pre><p><code>State: S</code> means &ldquo;Sleeping in an interruptible wait&rdquo; (<a href="https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html">proc_pid_stat</a>), and <code>wchan</code> is documented there as &ldquo;the &lsquo;channel&rsquo; in which the process is waiting &hellip; The corresponding symbolic name can be found in /proc/pid/wchan&rdquo; — that channel name is how the kernel reports what the thread is waiting on, which is the outside view of the same fact the stack shows from inside. Read the state together with the stack, not instead of it: a child that is merely idle is sleeping too, and the fixture in this article never recorded <code>/proc</code> state itself, so the state field is a diagnostic step here rather than a measured result. The one cheap fact that survives is the thread count: <code>fork()</code> leaves the child with the single calling thread, so <code>Threads: 1</code> on a task that claims to be running a thread pool is a strong hint about which copy of the process you are looking at.</p>
+<h2 id="what-this-measurement-does-not-prove">What this measurement does not prove</h2>
+<p>One host, one kernel, one interpreter build (CPython 3.12.3), five repetitions per cell, and a lock deliberately held across the fork. The five-of-five result is a mechanism result — the state is reachable and deterministic — not a rate. No unassisted arm was run, in which a natural interleaving happens to fork inside someone&rsquo;s critical section, so no probability of hitting this in production may be read off these numbers; the selection for this article carried the same restriction and it is not relaxed here.</p>
+<p>The scope correction matters as much as the positive finding. The premise that a child dies on CPython&rsquo;s logging lock is false on this build, and the article says so: logging re-initialises through <code>os.register_at_fork</code>, and in the two-repetition probe a child&rsquo;s log line got through in 2 of 2 trials and the logging-only child exited in 0.023 s. The hanging arm is a plain <code>threading.Lock</code>, and the 10 logging cells in the record are invalid for the lock claim and are marked as such rather than dropped — including the one pass-1 anomaly the record cannot explain, which is described where that arm is discussed.</p>
+<p>The passing arms are narrow. <code>sqlite3</code> connect/create/insert and a set of stdlib imports completed in 5 of 5 cells with the same lock held at fork time, which says those calls did not touch that lock — not that every importer or driver is safe. A pool guard taken by a background refill thread is exactly the shape that would hang and was not reproduced with a real client library. 3.13 and 3.14 were not tested; the 3.14 default change removes the default but not the hazard for anyone pinning <code>fork</code> through <code>get_context()</code>. macOS and non-glibc platforms were not tested, and the <code>os.fork()</code> page counts both among the environments already more likely to deadlock. No production harness, traffic, ranking or cost outcome is claimed.</p>
+<h2 id="files-and-related-reading">Files and related reading</h2>
+<p>The fixture, the runner, the 55-cell record, the two-repetition probe, the summary and the method note are in this article&rsquo;s evidence directory: <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-fork-inherited-lock-hang-2026/scripts/fork_lock_fixture.py">fork_lock_fixture.py</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-fork-inherited-lock-hang-2026/scripts/run_arms.py">run_arms.py</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-fork-inherited-lock-hang-2026/scripts/probe_logging_vs_own_lock.py">probe_logging_vs_own_lock.py</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-fork-inherited-lock-hang-2026/results/arms.jsonl">arms.jsonl</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-fork-inherited-lock-hang-2026/results/probe.jsonl">probe.jsonl</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-fork-inherited-lock-hang-2026/results/summary.json">summary.json</a> and <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-fork-inherited-lock-hang-2026/results/METHOD.md">METHOD.md</a>. The runner takes an output path and the fixture path; every cell is a subprocess, so the suite finishes in about a minute and a half even when every hanging arm burns its cap. The probe takes an output directory and a rows path, forks two children per side under the same external timeout, and writes one row per trial.</p>
+<p>Four adjacent failure modes are measured separately on this site. A forked child that keeps a log file descriptor through a rotation is <a href="https://baeseokjae.github.io/posts/agent-log-rotation-open-fd-2026/">agent-log-rotation-open-fd-2026</a>; one that keeps the wrong working directory is <a href="https://baeseokjae.github.io/posts/agent-shell-cwd-state-leak-2026/">agent-shell-cwd-state-leak-2026</a>; one forked under a lowered descriptor limit is <a href="https://baeseokjae.github.io/posts/agent-tool-file-descriptor-exhaustion-2026/">agent-tool-file-descriptor-exhaustion-2026</a>. All three inherit state that is wrong but usable. <a href="https://baeseokjae.github.io/posts/agent-tool-timeout-orphan-process-2026/">agent-tool-timeout-orphan-process-2026</a> covers what a killed parent leaves running, which is the mirror image of a child that will not stop on its own, and <a href="https://baeseokjae.github.io/posts/local-agent-stall-watchdog-2026/">local-agent-stall-watchdog-2026</a> detects a stall from outside after the first output gap — this article explains the stall that begins before there is a gap to detect.</p>
+]]></content:encoded></item></channel></rss>
