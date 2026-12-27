@@ -12,7 +12,15 @@ disableShare: true
 hideMeta: true
 ---
 
-We'd love to hear from you. Whether you have a question about one of our guides, a suggestion for a tool we should review, or a business inquiry — feel free to reach out.
+## General inquiries
+
+Questions about existing articles, factual corrections, and suggestions for future coverage are welcome. Suggestions do not guarantee coverage.
+
+## Business inquiries
+
+Requests from vendors to add product mentions or links to existing articles are handled as paid collaborations. I also consider sponsored standalone technical reviews and other collaboration formats.
+
+If you're interested in working together, please share a brief overview of your product and the type of collaboration you have in mind. All content remains subject to editorial judgment.
 
 ## Get in Touch
 
@@ -22,5 +30,3 @@ We'd love to hear from you. Whether you have a question about one of our guides,
 
 - [GitHub](https://github.com/baeseokjae)
 - [X (Twitter)](https://x.com/seok_____j)
-
-We aim to respond to all inquiries within 48 hours.
