@@ -1,0 +1,201 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Python Unbuffered Output on RockB</title><link>https://baeseokjae.github.io/tags/python-unbuffered-output/</link><description>Recent content in Python Unbuffered Output on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Fri, 18 Dec 2026 12:54:30 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/python-unbuffered-output/index.xml" rel="self" type="application/rss+xml"/><item><title>The Tail You Never Get: Buffered Stdout and the Empty Log of a Killed Agent (2026)</title><link>https://baeseokjae.github.io/posts/agent-stdout-buffer-crash-log-loss-2026/</link><pubDate>Fri, 18 Dec 2026 12:50:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-stdout-buffer-crash-log-loss-2026/</guid><description>A 300-line stage SIGKILLed at tick 40 delivered 0 of 40 progress lines to the harness, and at tick 250 exactly 8,199 bytes: 204 complete lines plus part of the next. 60 deterministic runs across -u, PYTHONUNBUFFERED, reconfigure, logging handlers, file redirect, SIGTERM and pipe size.</description><content:encoded><![CDATA[<p>A stage fails. The harness looks at the log it captured for that stage and finds nothing: zero bytes on stdout, zero on stderr. The obvious reading is that the stage never really started — the import failed, the container had not warmed up, the step was skipped. So the operator retries it, and the retry produces the same empty log. Two attempts later the incident has become &ldquo;flaky step with no output&rdquo; and the actual question — which file, which tool call, which allocation was in flight when the process died — is gone.</p>
+<p>The empty log is usually not evidence about the crash. It is evidence about the writer. On CPython, <code>sys.stdout</code> attached to a pipe is block-buffered, and the buffer lives in the process&rsquo;s own memory. A <code>SIGKILL</code> cannot run a flush, and by the time the supervisor kills the child, the last several kilobytes of progress may never have left the process at all.</p>
+<p>This page measures that loss on one fixture, in sixty deterministic runs, and reports exactly what each flush configuration recovered and what it did not. It is a mechanism measurement on one interpreter and one kernel, not a survey of how often this happens in production.</p>
+<h2 id="the-fixture-one-script-one-kill-point-one-variable">The fixture: one script, one kill point, one variable</h2>
+<p>The child is a 66-line script. It emits <code>PROGRESS NNNN stage=parse item=alphaNNN</code> — 40 bytes with the newline — for 300 iterations, sleeps 3 ms between lines, then writes a <code>PROGRESS 9999</code> terminator. After every emitted line it writes one byte to a dedicated control pipe with <code>os.write</code>, a raw syscall that no Python buffer can hold back.</p>
+<p>The parent spawns the child with stdout on a pipe and drains that pipe continuously in a thread. It watches the control pipe, not the measured stream, and sends the signal when it has read N ticks — so the kill point is &ldquo;after the child has produced N lines&rdquo;, regardless of how the arm under test buffers. That detail matters: killing on stdout progress would have made the measurement circular, because the block-buffered arm shows no stdout progress to kill on.</p>
+<p>Two kill indices are used: 40, before one buffer&rsquo;s worth of output exists, and 250, after it does. Every cell was run three times. All three runs of every cell are identical in bytes and lines, which is what makes the matrix readable as a table rather than a range.</p>
+<p>The host was Linux 7.0.0-1020-oracle on aarch64 with CPython 3.12.3, page size 4,096, <code>io.DEFAULT_BUFFER_SIZE</code> 8,192 and the default pipe capacity 65,536 bytes. <code>PYTHONHASHSEED=0</code> for every run. No model, no network, no third-party package.</p>
+<h2 id="what-sixty-runs-recovered">What sixty runs recovered</h2>
+<p>&ldquo;Recovered&rdquo; means bytes the parent actually read from whichever stream that arm logs to: the stdout pipe for the print arms, stderr for the <code>StreamHandler</code> arm, the log file for the <code>FileHandler</code> arm. The exit status is the child&rsquo;s.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Arm</th>
+					<th>Kill at</th>
+					<th>Bytes recovered</th>
+					<th>Complete lines</th>
+					<th>Last progress index</th>
+					<th>Exit</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>A. <code>print</code> → pipe (default)</td>
+					<td>40</td>
+					<td>0</td>
+					<td>0</td>
+					<td>—</td>
+					<td>-9</td>
+			</tr>
+			<tr>
+					<td>A. <code>print</code> → pipe (default)</td>
+					<td>250</td>
+					<td>8,199</td>
+					<td>204</td>
+					<td>205 (truncated)</td>
+					<td>-9</td>
+			</tr>
+			<tr>
+					<td>B. <code>python -u</code></td>
+					<td>40</td>
+					<td>1,600</td>
+					<td>40</td>
+					<td>40</td>
+					<td>-9</td>
+			</tr>
+			<tr>
+					<td>B. <code>python -u</code></td>
+					<td>250</td>
+					<td>10,000</td>
+					<td>250</td>
+					<td>250</td>
+					<td>-9</td>
+			</tr>
+			<tr>
+					<td>C. <code>PYTHONUNBUFFERED=1</code></td>
+					<td>40</td>
+					<td>1,600</td>
+					<td>40</td>
+					<td>40</td>
+					<td>-9</td>
+			</tr>
+			<tr>
+					<td>D. <code>sys.stdout.reconfigure(line_buffering=True)</code></td>
+					<td>40</td>
+					<td>1,600</td>
+					<td>40</td>
+					<td>40</td>
+					<td>-9</td>
+			</tr>
+			<tr>
+					<td>E. <code>logging.StreamHandler(sys.stderr)</code></td>
+					<td>40</td>
+					<td>1,600</td>
+					<td>40</td>
+					<td>40</td>
+					<td>-9</td>
+			</tr>
+			<tr>
+					<td>E. <code>logging.StreamHandler(sys.stderr)</code></td>
+					<td>250</td>
+					<td>10,000</td>
+					<td>250</td>
+					<td>250</td>
+					<td>-9</td>
+			</tr>
+			<tr>
+					<td>F. <code>logging.FileHandler(path)</code></td>
+					<td>40</td>
+					<td>1,600</td>
+					<td>40</td>
+					<td>40</td>
+					<td>-9</td>
+			</tr>
+			<tr>
+					<td>F. <code>logging.FileHandler(path)</code></td>
+					<td>250</td>
+					<td>10,000</td>
+					<td>250</td>
+					<td>250</td>
+					<td>-9</td>
+			</tr>
+			<tr>
+					<td>G. <code>print</code> → regular file (shell redirect)</td>
+					<td>40</td>
+					<td>0</td>
+					<td>0</td>
+					<td>—</td>
+					<td>-9</td>
+			</tr>
+			<tr>
+					<td>H1. <code>SIGTERM</code>, no handler</td>
+					<td>40</td>
+					<td>0</td>
+					<td>0</td>
+					<td>—</td>
+					<td>-15</td>
+			</tr>
+			<tr>
+					<td>H2. <code>SIGTERM</code>, handler flushes then exits</td>
+					<td>40</td>
+					<td>1,600</td>
+					<td>40</td>
+					<td>40</td>
+					<td>143</td>
+			</tr>
+			<tr>
+					<td>I. arm A, pipe resized to 8 KiB</td>
+					<td>40 / 250</td>
+					<td>0 / 8,199</td>
+					<td>0 / 204</td>
+					<td>— / 205</td>
+					<td>-9</td>
+			</tr>
+			<tr>
+					<td>I. arm A, pipe resized to 64 KiB</td>
+					<td>40 / 250</td>
+					<td>0 / 8,199</td>
+					<td>0 / 204</td>
+					<td>— / 205</td>
+					<td>-9</td>
+			</tr>
+			<tr>
+					<td>J. clean exit, arms A, B, F (control)</td>
+					<td>none</td>
+					<td>12,041</td>
+					<td>301</td>
+					<td>9999</td>
+					<td>0</td>
+			</tr>
+	</tbody>
+</table>
+<p>The default arm at kill 40 recovered nothing at all, in all three runs, exit status -9. Forty lines had been emitted by the child — the control pipe proves it, because the kill was triggered by the fortieth tick — and the harness received zero of them. The stage was not silent; it was buffered.</p>
+<p>At kill 250 the default arm recovered 8,199 bytes: 204 complete lines and the first 39 bytes of line 205, which is why the newline count is 204 while a prefix match finds 205 <code>PROGRESS</code> records. The tail the reader gets is not a clean set of lines; it is one 8,192-byte buffer plus part of the next line, released when the buffer filled, and it can end mid-line. Everything written after that release — at least the 45 lines after 205, up to the recorded kill index of 250 — died in the buffer, and the terminator was never emitted at all, because the kill landed at line 250 of 300.</p>
+<p>The clean-exit control (J) is what rules out the fixture itself: with no signal, arms A, B and F all delivered 301 records and 12,041 bytes, exit 0, three runs each. The capture path does not drop bytes, the reader does not miss them, and 8,199 is not a reader artifact.</p>
+<h2 id="why-the-buffer-and-why-the-signal-cannot-save-it">Why the buffer, and why the signal cannot save it</h2>
+<p>The behavior is documented, not accidental. The <code>sys</code> documentation states it plainly: &ldquo;When interactive, the stdout stream is line-buffered. Otherwise, it is block-buffered like regular text files. The stderr stream is line-buffered in both cases&rdquo; (<a href="https://docs.python.org/3/library/sys.html">docs.python.org/3/library/sys.html</a>). A pipe is not a terminal, so the check for interactivity is false and stdout takes the block-buffered path.</p>
+<p>The second half is the kernel. <code>SIGKILL</code> &ldquo;cannot be caught, blocked, or ignored&rdquo; (<a href="https://man7.org/linux/man-pages/man7/signal.7.html">signal(7)</a>), so there is no handler to run a flush even if the program installed one. The bytes are in the writer&rsquo;s own heap, and the kernel reclaims them without ever writing them to the descriptor.</p>
+<p>Both halves are needed for the loss. An unbuffered writer has nothing to lose; a catchable signal can flush. The default arm has neither.</p>
+<h2 id="the-same-code-base-disagrees-with-itself">The same code base disagrees with itself</h2>
+<p>Arm E logs through <code>logging.StreamHandler(sys.stderr)</code> and arm F through <code>logging.FileHandler</code>. Both kept every line at both kill points: 40 of 40, 250 of 250, same <code>-9</code> exit status. In CPython 3.12.3 <code>StreamHandler.emit</code> ends with <code>self.flush()</code>, which is why a per-record logger does not accumulate anything worth losing (<a href="https://github.com/python/cpython/blob/3.12/Lib/logging/__init__.py">Lib/logging/<strong>init</strong>.py, 3.12 branch</a>); the <a href="https://docs.python.org/3/library/logging.handlers.html">logging.handlers</a> page documents <code>emit</code> and <code>flush</code> separately without stating that call.</p>
+<p>Put that next to arm G, which prints to stdout redirected into a regular file, and loses everything: 0 bytes in the file after the kill. The target is the same kind of object — a file — and the result is opposite, because <code>print</code> to a block-buffered file stream still buffers while a logging handler flushes per record. It is not where the bytes go. It is whether the write path flushes.</p>
+<p>That is the inconsistency the reader meets in a real code base. A stage that logs through the logging module keeps its final lines and looks healthy; a stage that prints keeps nothing and looks like it never ran. The two stages are in the same process tree, killed by the same supervisor, and the missing log is being read as a difference in what happened rather than a difference in how it was written.</p>
+<h2 id="two-repairs-that-look-right-and-are-not">Two repairs that look right and are not</h2>
+<p>Redirecting stdout to a file does not help. Arm G is that repair, and it recovered zero bytes. The file is block-buffered exactly like the pipe; a redirect changes the descriptor, not the buffering discipline. What the operator sees is a log file that exists, is empty, and proves nothing.</p>
+<p><code>SIGTERM</code> without a handler does not help either. Arm H1 recovered zero bytes and the child exited with status -15. A default-disposition <code>SIGTERM</code> terminates the process without running any cleanup, exactly as <code>SIGKILL</code> does; the difference is that <code>SIGTERM</code> can be caught, which is what arm H2 does. The signal is only a repair if a handler exists. Arm H2, where a handler flushes stdout, stderr and the logging handlers and then calls <code>os._exit(143)</code>, recovered all 40 lines. The exit status changed from -15 to 143 because the process chose its own exit code, which is a useful side effect: a harness can tell &ldquo;terminated by the supervisor&rdquo; from &ldquo;terminated after a clean flush&rdquo;.</p>
+<h2 id="the-repair-that-held-expressed-as-something-a-harness-can-assert">The repair that held, expressed as something a harness can assert</h2>
+<p>Three configurations moved the recovered tail to the kill point in the runs where they were measured: <code>python -u</code> at both kill points, and <code>PYTHONUNBUFFERED=1</code> and <code>sys.stdout.reconfigure(line_buffering=True)</code> at kill 40. At kill 250 <code>python -u</code> delivered 250 of 250 lines and 10,000 bytes — exactly the output the child had produced, nothing missing. <code>PYTHONUNBUFFERED=1</code> and <code>reconfigure</code> were measured only at kill 40, where each delivered 40 of 40 lines and 1,600 bytes.</p>
+<p>They work because each changes the writer, not the reader. <code>-u</code> forces the stdout and stderr streams unbuffered (<a href="https://docs.python.org/3/using/cmdline.html">docs.python.org/3/using/cmdline.html</a>), and <code>PYTHONUNBUFFERED</code> does the same through the environment; <code>reconfigure(line_buffering=True)</code> changes the stream object in the child. None of them require the harness to know anything about the child, which is why they are the cheapest thing to standardise.</p>
+<p>But a repair that only says &ldquo;run with <code>-u</code>&rdquo; is a convention, not a contract, and conventions decay the moment someone adds a subprocess that re-executes Python without the flag or replaces <code>sys.stdout</code> with their own wrapper. The measured result supports a stricter statement:</p>
+<ul>
+<li>Every progress record goes through one flush-per-record path. The measured equivalents are a logging handler that flushes after each record, or an unbuffered or line-buffered stdout. The measurement says these recovered the same tail; it says nothing about a custom <code>emit</code> that does not flush, which is untested here.</li>
+<li>The child writes a terminator record when it finishes, and that record carries the count it believes it emitted. In the fixture the terminator is <code>PROGRESS 9999</code>; in a real stage it would be <code>stage=parse done items=300</code>.</li>
+<li>The harness asserts on what it saw. If the last record it read is not the terminator, the stage is incomplete — with a known last index — rather than empty. If the child exits 0 but the terminator is missing, that is a capture failure, not a successful run.</li>
+</ul>
+<p>The third point is the one that changes the operator&rsquo;s next move. Today the empty log says &ldquo;no output&rdquo;, which reads as &ldquo;nothing happened&rdquo;. With a terminator assertion the harness can report &ldquo;recovered through record 204 of at least 250; terminator absent&rdquo;, which points at the buffer, at the kill, and at the last line that existed. The retry is then a decision made with evidence instead of a reflex.</p>
+<p>Unbuffered output does not resurrect what was never written. If the process dies between two iterations, the line it had not yet formatted is still lost. What <code>-u</code> guarantees is that the line already printed is out of the process before the next iteration starts, which is exactly the property the default arm lacks.</p>
+<h2 id="the-pipe-size-hypothesis-did-not-survive-the-measurement">The pipe-size hypothesis did not survive the measurement</h2>
+<p>The original plan for this experiment had a section on pipe capacity: shrink the pipe to 8 KiB or raise it to 64 KiB with <code>fcntl(F_SETPIPE_SZ)</code> and show that the size of the recovered tail depends on the room in the pipe, since a pipe&rsquo;s capacity bounds how much a writer can hand over before it blocks (<a href="https://man7.org/linux/man-pages/man7/pipe.7.html">pipe(7)</a>).</p>
+<p>That section is not here, because the measurement did not support it. With the reader draining continuously, an 8 KiB pipe and a 64 KiB pipe both produced the default arm&rsquo;s numbers exactly: 0 bytes at kill 40, 8,199 bytes and 204 complete lines at kill 250, in three runs each. Pipe capacity never became the binding constraint, because the reader never let the pipe fill. The constraint in these runs is the writer&rsquo;s own buffer: the tail stopped at 8,199 bytes, one 8,192-byte buffer plus part of the next line.</p>
+<p>The negative result narrows the claim rather than weakening it. A pipe that fills because the reader stopped draining is a different failure, and it has the opposite symptom: the writer blocks, the bytes exist, and nothing is lost — that case is measured elsewhere in <a href="/posts/mcp-stdio-transport-lifecycle-2026/">the stdio pipe lifecycle</a>. This page is only about the bytes that were never handed to the pipe at all.</p>
+<h2 id="what-this-does-not-measure">What this does not measure</h2>
+<p>Three limits are worth stating before anyone generalises the numbers.</p>
+<p>The largest recovered tail here is 8,199 bytes — about one 8,192-byte buffer plus part of the next 40-byte line — on one interpreter. That is a measurement, not a hard ceiling: a different line length moves how many lines fit in a buffer, and a different runtime has a different buffer or none. Node, Go and the JVM were not measured here, and their stdout-to-pipe behavior is not implied by these numbers. Nothing in this page says &ldquo;you lose the last N lines&rdquo;; the table says which configurations lost which tail on this build.</p>
+<p>The fixture writes steadily, one line every 3 ms. A stage that emits a thousand lines in a burst and then goes quiet has a different exposure — it may fill and release several buffers before the kill, or none — and that write pattern was not varied. The clean-exit control and the identical repeated runs bound the timing effects on this fixture; they do not model a bursty one.</p>
+<p>And this is a mechanism measurement with a synthetic child. There is no real agent run, no timing benchmark, and no estimate of how often a production stage is killed before it flushes. What is claimed is narrower and, I think, more useful: on this build, the default print-to-pipe path delivered nothing at an early kill and lost a measurable tail at a late one, while three writer-side configurations lost nothing, and the difference was reproducible to the byte.</p>
+<h2 id="what-the-empty-log-is-actually-telling-you">What the empty log is actually telling you</h2>
+<p>If a stage&rsquo;s captured log is empty and the stage&rsquo;s control path says the work ran, the first hypothesis should be the writer, not the crash. Check what the stage writes with: a logging handler that flushes per record, or <code>print</code> to a captured pipe. Check how it was invoked: <code>-u</code> and <code>PYTHONUNBUFFERED</code> are one word each and remove the entire class of loss for that path. Then make the harness prove what it got, with a terminator record and an assertion on the last index, so a truncated tail reads as truncated instead of absent.</p>
+<p>The same blind retry shows up on the exit-status side, where a wrapper reports success for a process that failed — <a href="/posts/agent-tool-exit-status-false-success-2026/">the status is right and the log is gone</a> is the other half of that story. When the crash is real and the log survived, <a href="/posts/agent-crash-restart-step-replay-2026/">step replay after a crash</a> is the recovery question. When the harness cuts the evidence rather than the writer losing it, that is <a href="/posts/agent-tool-result-truncation-loss-2026/">truncated tool results</a>. And when the log exists but nothing is in it because the supervisor killed a silent turn, the trigger is the one in <a href="/posts/local-agent-stall-watchdog-2026/">the stall watchdog</a>; once the lines do exist, <a href="/posts/coding-agent-debug-logs-guide-2026/">where each tool keeps its logs</a> is the map.</p>
+<h2 id="method-and-published-files">Method and published files</h2>
+<p>One child script, one parent, sixty runs, three repetitions per cell, kill points at control-pipe ticks 40 and 250. The child, the runner, the full per-run matrix, the raw run records and the method note are published so the table can be re-run rather than believed:</p>
+<ul>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-stdout-buffer-crash-log-loss-2026/child.py">child.py</a> — the 300-line progress emitter with the control-pipe tick and the four log modes.</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-stdout-buffer-crash-log-loss-2026/run_matrix.py">run_matrix.py</a> — spawn, continuous drain, control-pipe kill, per-run record.</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-stdout-buffer-crash-log-loss-2026/matrix.json">matrix.json</a> — all 60 runs as structured records.</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-stdout-buffer-crash-log-loss-2026/raw_runs.jsonl">raw_runs.jsonl</a> — one JSON object per run, in execution order.</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-stdout-buffer-crash-log-loss-2026/summary.json">summary.json</a> — the per-cell aggregates used in the table above.</li>
+<li><a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-stdout-buffer-crash-log-loss-2026/method.md">method.md</a> — the fixture, the kill-point change and the deliberate limits.</li>
+</ul>
+<p>To reproduce: run <code>python3 run_matrix.py --reps 3 --total 300 --out out/matrix.json --logdir logs</code> from that directory on a POSIX host. The pipe-resize cells need <code>fcntl.F_SETPIPE_SZ</code>; the rest of the matrix is independent of them.</p>
+]]></content:encoded></item></channel></rss>
