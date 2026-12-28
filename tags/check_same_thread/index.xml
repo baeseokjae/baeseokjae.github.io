@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Check_same_thread on RockB</title><link>https://baeseokjae.github.io/tags/check_same_thread/</link><description>Recent content in Check_same_thread on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Mon, 28 Dec 2026 08:37:28 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/check_same_thread/index.xml" rel="self" type="application/rss+xml"/><item><title>How a Shared SQLite Connection Can Lose an Agent Memory</title><link>https://baeseokjae.github.io/posts/agent-memory-sqlite-cross-thread-connection-2026/</link><pubDate>Mon, 28 Dec 2026 08:37:28 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-memory-sqlite-cross-thread-connection-2026/</guid><description>A Python worker&amp;#39;s commit() returned normally, but its fact was missing. A duplicate retry shows how another thread can roll it back and how to isolate writes.</description><content:encoded><![CDATA[<p>Writer A inserted <code>f00</code>, called <code>commit()</code> and reported the memory saved. A fresh connection found an empty table. The only exception went to writer B, which had tried to save the same fact.</p>
+<p>If you pass a startup connection to <code>asyncio.to_thread</code>, setting <code>check_same_thread=False</code> lets the worker use it. <strong>Both workers now control the same transaction.</strong> B can undo A&rsquo;s insert while handling its own error. Open the connection inside the worker instead, and keep the entire write in that one call.</p>
+<h2 id="what-happened-between-insert-and-commit">What happened between insert and commit</h2>
+<p>I ran the same retry with and without a shared connection. A inserts <code>f00</code> into an empty table with a unique constraint on <code>fact</code>. While A waits, B tries to insert <code>f00</code> and rolls back on a database error. A then checks <code>in_transaction</code>, calls <code>commit()</code> and acknowledges <code>f00</code>. A new reader lists the stored facts.</p>
+<table>
+	<thead>
+			<tr>
+					<th>B uses</th>
+					<th>B&rsquo;s error</th>
+					<th>A still in a transaction before commit?</th>
+					<th>Reader finds</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>A&rsquo;s connection</td>
+					<td><code>IntegrityError</code> (unique constraint)</td>
+					<td>No</td>
+					<td>Nothing</td>
+			</tr>
+			<tr>
+					<td>Its own connection</td>
+					<td><code>OperationalError</code> (<code>SQLITE_BUSY</code>)</td>
+					<td>Yes</td>
+					<td><code>f00</code></td>
+			</tr>
+	</tbody>
+</table>
+<p>Each row describes all 10 trials in that setup. I set <code>timeout=0</code> on both writers so B couldn&rsquo;t spend time waiting for A while A was waiting for B. Both setups ran on Python 3.12.3 with SQLite 3.45.1 and legacy transaction control. The test forces that order. It doesn&rsquo;t estimate how often requests overlap.</p>
+<p>On the shared connection, B encountered A&rsquo;s pending fact. B&rsquo;s error handler rolled back the transaction containing it. By the time A called <a href="https://docs.python.org/3/library/sqlite3.html#sqlite3.Connection.commit"><code>commit()</code></a>, there was nothing to commit, so the call did nothing. On separate connections, B couldn&rsquo;t acquire the write lock. Its rollback left A&rsquo;s transaction alone.</p>
+<h3 id="why-the-thread-error-disappears">Why the thread error disappears</h3>
+<p>With Python&rsquo;s default affinity check, the worker stopped at <code>execute()</code> in all 10 baseline trials. The creator could still query the connection and counted zero rows. The worker never reached <code>commit()</code>. This is the first recorded exception, with the thread IDs from that run:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>ProgrammingError: SQLite objects created in a thread can only be used in that same thread. The object was created in thread id 256547763713824 and this is thread id 256547751195008.
+</span></span></code></pre></div><p><a href="https://docs.python.org/3/library/sqlite3.html#sqlite3.connect">Python&rsquo;s connection documentation</a> warns that callers may need to serialize writes if they disable the check. This build reported <code>sqlite3.threadsafety = 3</code>. <a href="https://www.sqlite.org/threadsafe.html">SQLite&rsquo;s serialized mode</a> orders individual calls. It can faithfully execute A&rsquo;s insert, B&rsquo;s rollback and A&rsquo;s commit in exactly that order. Under <a href="https://docs.python.org/3/library/sqlite3.html#sqlite3-transaction-control-isolation-level">legacy transaction control</a>, the first insert implicitly opens a transaction on the connection. Using a different cursor doesn&rsquo;t give B a separate transaction.</p>
+<h2 id="what-if-both-workers-commit">What if both workers commit?</h2>
+<p>The original two-worker test used one shared connection with the default timeout. In the control, the workers inserted different facts and B waited for A&rsquo;s insert before committing. Either insert could run first. In the retry case, B waited for A&rsquo;s insert before attempting the duplicate.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Shared connection, 10 trials each</th>
+					<th>B&rsquo;s outcome</th>
+					<th>A&rsquo;s commit</th>
+					<th>Final rows per trial</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>Distinct facts</td>
+					<td>Commit returned normally</td>
+					<td>Returned normally</td>
+					<td>2</td>
+			</tr>
+			<tr>
+					<td>Same fact</td>
+					<td><code>IntegrityError: UNIQUE constraint failed: memory.fact</code>, then rollback</td>
+					<td>Returned normally</td>
+					<td>0</td>
+			</tr>
+	</tbody>
+</table>
+<p>Only <strong>one acknowledged fact</strong> went missing in each retry trial. The original records set <code>expected_rows=2</code> for both cases and subtract the final count to get <code>lost_rows</code>. That gives <code>lost_rows=2</code> even when B&rsquo;s insert failed. B never saved a second fact. The success flag tracks A&rsquo;s commit alone. The follow-up test above checks the actual fact by name and samples transaction state <em>before</em> commit, since a successful commit would also leave the connection idle afterward.</p>
+<h3 id="a-peer-can-publish-half-a-memory">A peer can publish half a memory</h3>
+<p>Suppose A writes a fact and then an edge linking it to another record. B writes its own fact without an edge and commits between A&rsquo;s statements. After both workers finished, the main test found two facts and one edge in all 10 trials. That final count looks right.</p>
+<p>To see what a reader could have seen earlier, I opened a separate connection after B committed but before A added its edge. In all 10 observations the reader saw both <code>fact-00</code> and <code>fact-01</code> and zero edges. A&rsquo;s <code>fact-00</code> was already visible. By the final read there was one edge. A check that runs only at the end misses the gap.</p>
+<h2 id="check-the-acknowledgement-against-the-store">Check the acknowledgement against the store</h2>
+<p>A separate detector test logged “saved” immediately after A&rsquo;s insert, <strong>before</strong> its commit. In all 5 trials B hit the duplicate and rolled back, A&rsquo;s later commit returned normally, and a fresh <code>SELECT COUNT(*)</code> returned zero. Both the writer and a monitor read <code>PRAGMA data_version</code> as 1 before and 1 after.</p>
+<p><a href="https://www.sqlite.org/pragma.html#pragma_data_version">SQLite documents <code>data_version</code></a> as a way to notice commits by other connections. The writer doesn&rsquo;t see its own commits through that counter, and the monitor had no committed change to detect. Neither reading can tell you whether a particular fact survived.</p>
+<p>A count worked because the table started empty. In a live store, compare acknowledged IDs with the IDs a fresh reader returns for that batch. Another insert can hide a missing fact in the total. The <a href="https://baeseokjae.github.io/posts/agent-memory-offset-pagination-export-2026/">moving OFFSET export</a> shows a different way to get the right count with the wrong IDs. If the row exists but retrieval still returns an older fact, check <a href="https://baeseokjae.github.io/posts/agent-memory-write-visibility-window-2026/">read visibility</a> before retrying the write.</p>
+<h2 id="give-the-transaction-one-owner">Give the transaction one owner</h2>
+<p>For occasional writes, pass the file path and the finished fact into a worker. Do the embedding first, outside the transaction. This example uses the main fixture&rsquo;s schema and Python 3.12&rsquo;s <code>autocommit</code> argument:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span><span style="color:#f92672">import</span> sqlite3
+</span></span><span style="display:flex;"><span><span style="color:#f92672">from</span> contextlib <span style="color:#f92672">import</span> closing
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">def</span> <span style="color:#a6e22e">save</span>(path, fact):
+</span></span><span style="display:flex;"><span>    <span style="color:#66d9ef">with</span> closing(sqlite3<span style="color:#f92672">.</span>connect(path, autocommit<span style="color:#f92672">=</span><span style="color:#66d9ef">False</span>)) <span style="color:#66d9ef">as</span> db:
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">with</span> db:
+</span></span><span style="display:flex;"><span>            row <span style="color:#f92672">=</span> db<span style="color:#f92672">.</span>execute(<span style="color:#e6db74">&#34;INSERT INTO memory(fact) VALUES (?)&#34;</span>, (fact,))
+</span></span><span style="display:flex;"><span>            db<span style="color:#f92672">.</span>execute(<span style="color:#e6db74">&#34;INSERT INTO edge(fact_id, kind) VALUES (?, ?)&#34;</span>,
+</span></span><span style="display:flex;"><span>                       (row<span style="color:#f92672">.</span>lastrowid, <span style="color:#e6db74">&#34;derived&#34;</span>))
+</span></span><span style="display:flex;"><span>        <span style="color:#66d9ef">return</span> row<span style="color:#f92672">.</span>lastrowid
+</span></span></code></pre></div><p>Call <code>await asyncio.to_thread(save, path, fact)</code> once for the pair. The <a href="https://docs.python.org/3/library/sqlite3.html#how-to-use-the-connection-context-manager">connection context manager</a> commits on normal exit and rolls back on failure. The caller gets the ID only after the transaction succeeds. For a long-lived worker, you can reuse a connection it owns. Don&rsquo;t pass its cursor to the next worker.</p>
+<p>The repair test used a different workload: two producers, five distinct fact-and-edge pairs each, and <code>BEGIN IMMEDIATE</code> for each pair. It didn&rsquo;t inject duplicates. These are the per-trial counts in both trials of each setup.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Setup</th>
+					<th>Facts / edges</th>
+					<th>Recorded errors</th>
+					<th>Facts missing edges at last check</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>One connection per worker, WAL, 5,000 ms wait</td>
+					<td>10 / 10</td>
+					<td>0</td>
+					<td>0</td>
+			</tr>
+			<tr>
+					<td>One connection per worker, WAL, zero wait</td>
+					<td>5 / 5</td>
+					<td>5</td>
+					<td>0</td>
+			</tr>
+			<tr>
+					<td>Shared connection with a lock</td>
+					<td>10 / 10</td>
+					<td>0</td>
+					<td>0</td>
+			</tr>
+			<tr>
+					<td>One writer draining a queue</td>
+					<td>10 / 10</td>
+					<td>0</td>
+					<td>0</td>
+			</tr>
+	</tbody>
+</table>
+<p>The zero-wait test explicitly set <code>busy_timeout=0</code>. The recorded error samples read <code>OperationalError: database is locked</code>. The split depends on scheduling. A longer wait helped here, but it can&rsquo;t stop a peer from rolling back a shared transaction. For contention between independent writers, see the <a href="https://baeseokjae.github.io/posts/agent-memory-concurrent-write-loss-2026/">multi-process write test</a>.</p>
+<p>If you must share a connection, keep every user of it under the same lock through commit <strong>or rollback</strong>. The lock test exercised success only. Its exception handler runs after releasing the lock, so don&rsquo;t copy that part: put <code>with db:</code> inside <code>with lock:</code> on a connection configured for transactional writes. With a queue, send the result or exception back to the producer. Enqueuing a fact is too early to tell the user it&rsquo;s saved.</p>
+<h2 id="reproduce-the-checks">Reproduce the checks</h2>
+<p>The <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-sqlite-cross-thread-connection-2026/method.md">method notes</a> distinguish the duplicate retry from an earlier <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-sqlite-cross-thread-connection-2026/fixture-scripted-rollback-v1.py">scripted rollback</a>. That script rolled back without a failed insert, so I excluded its <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-sqlite-cross-thread-connection-2026/results-scripted-rollback-v1.jsonl">records</a> from the comparison.</p>
+<p>Download the <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-sqlite-cross-thread-connection-2026/retry.py">retry script</a> and compare its output with the <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-sqlite-cross-thread-connection-2026/retry.jsonl">matched records</a>. For the other checks, use the <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-sqlite-cross-thread-connection-2026/fixture.py">main script</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-sqlite-cross-thread-connection-2026/results.jsonl">trial records</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-sqlite-cross-thread-connection-2026/torn_gap_probe.py">gap probe</a> and <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-sqlite-cross-thread-connection-2026/torn_gap_probe.jsonl">gap observations</a>. Run the scripts in a new scratch directory without the downloaded records: the main script and gap probe overwrite their output files beside the scripts.</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>python3 retry.py &gt; retry.jsonl
+</span></span><span style="display:flex;"><span>python3 fixture.py
+</span></span><span style="display:flex;"><span>python3 torn_gap_probe.py ./gap
+</span></span></code></pre></div><p>These local tests use the standard library and temporary database files, without an agent framework or model. The main script writes 53 records. Its event waits have a ten-second limit but it ignores their return values. Check the logs and counts, and reject gap observations with <code>a_timeout</code> or <code>b_timeout</code>. The main comparison didn&rsquo;t complete the planned <code>isolation_level=None</code> plus explicit <code>BEGIN</code> or <code>autocommit=True</code> cases. Changing transaction mode alone doesn&rsquo;t give two callers separate connections.</p>
+]]></content:encoded></item></channel></rss>
