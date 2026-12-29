@@ -125,6 +125,117 @@
 </span></span><span style="display:flex;"><span>python3 fixture.py
 </span></span><span style="display:flex;"><span>python3 torn_gap_probe.py ./gap
 </span></span></code></pre></div><p>These local tests use the standard library and temporary database files, without an agent framework or model. The main script writes 53 records. Its event waits have a ten-second limit but it ignores their return values. Check the logs and counts, and reject gap observations with <code>a_timeout</code> or <code>b_timeout</code>. The main comparison didn&rsquo;t complete the planned <code>isolation_level=None</code> plus explicit <code>BEGIN</code> or <code>autocommit=True</code> cases. Changing transaction mode alone doesn&rsquo;t give two callers separate connections.</p>
+]]></content:encoded></item><item><title>SQLite Reused a Deleted Agent Memory ID. The Audit Log Found the Wrong Fact</title><link>https://baeseokjae.github.io/posts/agent-memory-id-reuse-2026/</link><pubDate>Mon, 28 Dec 2026 07:45:23 +0000</pubDate><guid>https://baeseokjae.github.io/posts/agent-memory-id-reuse-2026/</guid><description>A SQLite audit lookup returned billing advice for a deleted storage policy. See how to prevent ID reuse and catch stale FTS5 hits that pass a row count check.</description><content:encoded><![CDATA[<p>The audit entry for memory 2 said <code>platform storage policy</code>. After I cleared the memory table and inserted two facts, the same lookup returned <code>billing timeout policy</code>. The audit entry hadn&rsquo;t changed. SQLite had assigned 2 to a new row.</p>
+<p>If a reference outlives a row, <strong>give the fact an ID you never reissue</strong>. For a single SQLite table with automatic integer keys, <code>INTEGER PRIMARY KEY AUTOINCREMENT</code> prevented both cases of accidental reuse I tested: clearing the table and pruning its highest ID. It left the old references unresolved. That&rsquo;s a useful result for an audit reader, provided it displays “deleted” or “unavailable” instead of guessing.</p>
+<p>A search for <code>platform</code> also returned the billing policy in a separate test. That one didn&rsquo;t require automatic ID allocation at all. The fix depends on whether you got the wrong fact by ID or by keyword.</p>
+<h2 id="follow-one-reference-through-a-prune">Follow one reference through a prune</h2>
+<p>I seeded each database with 5,000 synthetic facts. In the audit case I copied the ID and original text into a separate table before deleting the memories. The text gives the test an independent answer key. An application that saves only the number can&rsquo;t make this comparison later.</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-sql" data-lang="sql"><span style="display:flex;"><span><span style="color:#66d9ef">SELECT</span> a.memory_id, a.expected_body, m.body <span style="color:#66d9ef">AS</span> current_body
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">FROM</span> audit <span style="color:#66d9ef">AS</span> a <span style="color:#66d9ef">LEFT</span> <span style="color:#66d9ef">JOIN</span> memory <span style="color:#66d9ef">AS</span> m <span style="color:#66d9ef">ON</span> m.id <span style="color:#f92672">=</span> a.memory_id
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">WHERE</span> a.seq <span style="color:#f92672">=</span> <span style="color:#ae81ff">1</span>;
+</span></span></code></pre></div><p>Immediately after deletion, <code>current_body</code> was NULL. After inserting <code>deploy window</code> for session alpha and <code>billing timeout policy</code> for beta, the join succeeded again. A monitor that counts broken links would have reported a recovery.</p>
+<p><a href="https://www.sqlite.org/autoinc.html">SQLite normally chooses one more than the largest live rowid</a>, starting at 1 for an empty table. Deleting an interior row while larger IDs survive doesn&rsquo;t normally free that number for the very next automatic insert. To test retention without emptying the table, I made row 4 point to row 5,000 through <code>superseded_by</code>, then deleted just 5,000.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Reference kept</th>
+					<th>New automatic IDs</th>
+					<th>Reused per run</th>
+					<th>Final lookup</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>S: caller keeps 2</td>
+					<td>1, 2</td>
+					<td>2/2</td>
+					<td>Wrong fact</td>
+			</tr>
+			<tr>
+					<td>A: audit keeps 2</td>
+					<td>1, 2</td>
+					<td>2/2</td>
+					<td>Wrong fact</td>
+			</tr>
+			<tr>
+					<td>F: caller keeps 2, AUTOINCREMENT</td>
+					<td>5,001 and 5,002</td>
+					<td>0/2</td>
+					<td>Missing</td>
+			</tr>
+			<tr>
+					<td>R: row 4 points to 5,000</td>
+					<td>5,000</td>
+					<td>1/1</td>
+					<td>Wrong fact</td>
+			</tr>
+			<tr>
+					<td>RA: same link, AUTOINCREMENT</td>
+					<td>5,001</td>
+					<td>0/1</td>
+					<td>Missing</td>
+			</tr>
+	</tbody>
+</table>
+<p>Each row describes all five repeats of that case. Both retention links dangled between deletion and insertion. Only R acquired a target again, and the new billing fact had nothing to do with the policy it supposedly superseded.</p>
+<p>Whether row 4 reappears in recall depends on the reader. A filter on <code>superseded_by IS NULL</code> still excludes it because the pointer contains a number. A reader that hides a fact only when its successor exists would show row 4 during the gap and hide it again in R. The probe measured the joins, not an agent&rsquo;s choice of filter.</p>
+<h2 id="when-both-search-terms-find-the-new-text">When both search terms find the new text</h2>
+<p>For the search test I kept ID 2,500 fixed and changed the text. The external FTS5 index stores terms against rowids. The <code>memory</code> table supplies the text. I used triggers on that table to add new terms on insert, remove old terms on delete, and do both on update.</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-sql" data-lang="sql"><span style="display:flex;"><span><span style="color:#66d9ef">SELECT</span> f.rowid, m.body
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">FROM</span> memory_fts <span style="color:#66d9ef">AS</span> f <span style="color:#66d9ef">LEFT</span> <span style="color:#66d9ef">JOIN</span> memory <span style="color:#66d9ef">AS</span> m <span style="color:#66d9ef">ON</span> m.id <span style="color:#f92672">=</span> f.rowid
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">WHERE</span> memory_fts <span style="color:#66d9ef">MATCH</span> <span style="color:#e6db74">&#39;platform&#39;</span>;
+</span></span></code></pre></div><p>With <code>INSERT OR REPLACE</code> on <code>memory</code>, this returned <code>(2500, 'billing timeout policy')</code> in five out of five runs. Searching for <code>billing</code> found it too. A test that checks only whether the new text is searchable would pass.</p>
+<p><a href="https://www.sqlite.org/lang_conflict.html">REPLACE deletes the conflicting row</a> before inserting its replacement. Its implicit delete fires delete triggers only with recursive triggers enabled. <code>PRAGMA recursive_triggers</code> read 0 on these fresh connections, so the insert trigger added the new terms without the delete trigger retiring the old ones.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Write to the content table</th>
+					<th style="text-align: right">Stale <code>platform</code> hits in five runs</th>
+					<th style="text-align: right">Missing <code>billing</code> hits</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>U: REPLACE, recursion off</td>
+					<td style="text-align: right">5</td>
+					<td style="text-align: right">0</td>
+			</tr>
+			<tr>
+					<td>U1: REPLACE, recursion on</td>
+					<td style="text-align: right">0</td>
+					<td style="text-align: right">0</td>
+			</tr>
+			<tr>
+					<td>D: explicit delete and insert in one transaction</td>
+					<td style="text-align: right">0</td>
+					<td style="text-align: right">0</td>
+			</tr>
+			<tr>
+					<td>P: ON CONFLICT DO UPDATE</td>
+					<td style="text-align: right">0</td>
+					<td style="text-align: right">0</td>
+			</tr>
+	</tbody>
+</table>
+<p>D explicitly put the number back. It tests trigger cleanup, not safe identity allocation. For edits to the same fact I&rsquo;d use <a href="https://www.sqlite.org/lang_upsert.html">DO UPDATE</a> with the paired update trigger. If you need a <a href="/posts/agent-memory-concurrent-write-loss-2026/">concurrent write guard</a>, check the expected version too. This experiment used one writer.</p>
+<h3 id="why-the-counts-agreed">Why the counts agreed</h3>
+<p>In every U run both tables counted 5,000 rows. <a href="https://www.sqlite.org/fts5.html#external_content_table_pitfalls">Without a full-text search, FTS5 can read straight through to the content table</a>. The two counts were answering the same question.</p>
+<p>On a disposable copy, compare the index with the content by supplying <a href="https://www.sqlite.org/fts5.html#the_integrity_check_command">rank 1 to the integrity check</a>:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-sql" data-lang="sql"><span style="display:flex;"><span><span style="color:#66d9ef">INSERT</span> <span style="color:#66d9ef">INTO</span> memory_fts(memory_fts, rank) <span style="color:#66d9ef">VALUES</span>(<span style="color:#e6db74">&#39;integrity-check&#39;</span>, <span style="color:#ae81ff">1</span>);
+</span></span></code></pre></div><p>That returned <code>SQLITE_CORRUPT_VTAB</code> in all five U runs. After recording the error, I ran <code>INSERT INTO memory_fts(memory_fts) VALUES('rebuild');</code> and committed. The <a href="https://www.sqlite.org/fts5.html#the_rebuild_command">rebuild</a> removed one false hit per U run. The check then passed and <code>billing</code> still matched. Fix the write path before rebuilding a real index, or the next replacement can undo the repair.</p>
+<h2 id="migrate-without-rewriting-history">Migrate without rewriting history</h2>
+<p>The <a href="/posts/agent-memory-cloudflare-workers/">Workers memory schema</a> separates a text supersession pointer from the integer used for search. I&rsquo;d keep that distinction. A real example of why references matter is <a href="https://raw.githubusercontent.com/mem0ai/mem0/753496cf1435d76c3a711f3af51303f7fdcb6420/mem0/memory/main.py">mem0&rsquo;s history lookup</a>: it accepts a memory ID. Its creation code generates UUIDs. I didn&rsquo;t test mem0 or any UUID store for this failure.</p>
+<ol>
+<li>Back up the store and pause writes. Give each surviving fact an immutable <code>memory_uid TEXT UNIQUE NOT NULL</code> in the replacement schema. Generate a fresh UUID for each distinct fact. Keep the integer for local joins to FTS5. If you use AUTOINCREMENT instead, forbid explicit reuse and account for previously issued IDs above today&rsquo;s maximum. Copying only live rows can&rsquo;t recover that history. SQLite tracks committed allocations within the table, at some write cost.</li>
+<li>Map audit and supersession links using independent history. If all you have is <code>2</code> and today&rsquo;s row, mark the link unresolved. A new UUID attached to the wrong row would preserve the error. Decide whether to prevent deletion of a referenced successor or keep a tombstone without the text. Check <a href="/posts/agent-memory-delete-semantics-test-2026/">what deletion leaves behind</a> separately.</li>
+<li>Install the triggers, rebuild, run the content check and replay known references before switching readers. Add a prune followed by an unrelated insert to your <a href="/posts/agent-memory-write-path-reliability-2026/">write-path tests</a>. Check for the old token as well as the new one. A <a href="/posts/agent-memory-disk-full-partial-write-2026/">failed write under disk pressure</a> needs a different test: the writes here succeeded.</li>
+</ol>
+<h2 id="repeat-the-local-test">Repeat the local test</h2>
+<p>I ran 45 fresh databases on Linux aarch64 with Python 3.12.3 and SQLite 3.45.1 on December 28, 2026 UTC. The probe uses the standard library, FTS5 with <code>unicode61</code>, in-memory journals and no foreign key enforcement. It checks two distinctive English tokens. Five repeats show reproducibility on this build, not how often production stores fail.</p>
+<p>Save <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-id-reuse-2026/run-78ce99ff/probe.py">probe.py</a> and <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-id-reuse-2026/run-78ce99ff/schema.sql">schema.sql</a> together. The probe fills the schema&rsquo;s <code>{autoincrement}</code> slot for F and RA only. On a Unix shell with Python 3.12 and FTS5, use a new output directory and leave assertions enabled:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-sh" data-lang="sh"><span style="display:flex;"><span>out<span style="color:#f92672">=</span><span style="color:#66d9ef">$(</span>mktemp -d<span style="color:#66d9ef">)</span>
+</span></span><span style="display:flex;"><span>TMPDIR<span style="color:#f92672">=</span><span style="color:#e6db74">&#34;</span>$out<span style="color:#e6db74">&#34;</span> python3 probe.py <span style="color:#e6db74">&#34;</span>$out<span style="color:#e6db74">&#34;</span>
+</span></span></code></pre></div><p>Compare the <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-id-reuse-2026/run-78ce99ff/probe_results.csv">per-run CSV</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-id-reuse-2026/run-78ce99ff/traces.json">lookup and search traces</a> and <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/agent-memory-id-reuse-2026/run-78ce99ff/fixture_run.json">environment record</a>. Blank reference fields mean the case tested an explicit edit. Start with A and U: A passes the search check while returning the wrong fact by ID. U finds the right row by ID but returns it for a word it no longer contains.</p>
 ]]></content:encoded></item><item><title>You Probably Don't Need a Vector Database for RAG: Simpler Alternatives That Work (2026)</title><link>https://baeseokjae.github.io/posts/vector-database-rag-alternative-2026/</link><pubDate>Tue, 14 Jul 2026 14:00:00 +0000</pubDate><guid>https://baeseokjae.github.io/posts/vector-database-rag-alternative-2026/</guid><description>Vector databases are the default for RAG, but they&amp;#39;re often overkill. BM25, SQLite FTS5, PostgreSQL tsvector, and hybrid approaches deliver comparable results at a fraction of the cost and complexity.</description><content:encoded><![CDATA[<p>Every new RAG project I see starts the same way: spin up a Pinecone index, configure a Weaviate cluster, or deploy a Qdrant instance. It&rsquo;s become the default move — like reaching for React before considering vanilla HTML. But after building and maintaining several production RAG systems over the last two years, I&rsquo;ve found that vector databases are often the wrong first choice.</p>
 <p>The benchmark data backs this up. On the SQuAD dataset, BM25 keyword search achieves 88% recall@10 against 91.7% for OpenAI embeddings — a 3.7% gap that disappears in practice once you add reranking. Meanwhile, that vector database is eating 40-50% of your monthly RAG bill. If you&rsquo;re running 50 queries per day in production, that&rsquo;s roughly $1,000-$1,200/month just for the vector infrastructure.</p>
 <p>This isn&rsquo;t an argument against vector search. It&rsquo;s an argument for being honest about what you actually need.</p>
