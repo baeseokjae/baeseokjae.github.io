@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>VRAM on RockB</title><link>https://baeseokjae.github.io/tags/vram/</link><description>Recent content in VRAM on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Mon, 28 Dec 2026 08:51:08 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/vram/index.xml" rel="self" type="application/rss+xml"/><item><title>Local LLM context: estimate num_ctx from a GGUF file</title><link>https://baeseokjae.github.io/posts/local-llm-usable-context-budget-2026/</link><pubDate>Mon, 28 Dec 2026 08:51:08 +0000</pubDate><guid>https://baeseokjae.github.io/posts/local-llm-usable-context-budget-2026/</guid><description>Estimate KV cache per token from a GGUF header, compare five models on 8–64 GiB cards and choose a trial context setting for Ollama or llama.cpp.</description><content:encoded><![CDATA[<p>On a 24 GiB card, try <strong><code>num_ctx 12288</code></strong> for Qwen3-32B Q4_K_M before you try 32,768. The <a href="https://huggingface.co/bartowski/Qwen_Qwen3-32B-GGUF/resolve/533fbb1ae5f2ce96c9171acc169e1f68f9352eca/Qwen_Qwen3-32B-Q4_K_M.gguf">GGUF file</a> gives the dimensions for an estimated 256 KiB of f16 KV cache per token. The advertised window tells you how long a conversation the model supports, not how much memory to set aside.</p>
+<p>At 32,768 tokens the cache alone costs 8 GiB. Add the 18.405 GiB file and you&rsquo;re already over 24 GiB. At 12,288 tokens the cache costs 3 GiB, leaving <strong>1.595 GiB</strong> after a further 1 GiB reserve. That&rsquo;s a starting point for one conversation. No GPU run validated these estimates.</p>
+<h2 id="check-your-file-offline">Check your file offline</h2>
+<p>Save the <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/local-llm-usable-context-budget-2026/gguf_kv_probe.py">Python reader</a> beside your model. Replace <code>model.gguf</code> with its filename. The reader uses Python 3&rsquo;s standard library and never sends your file anywhere.</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-sh" data-lang="sh"><span style="display:flex;"><span>python3 -B gguf_kv_probe.py model.gguf --card <span style="color:#ae81ff">24</span> --reserve <span style="color:#ae81ff">1</span> --trial <span style="color:#ae81ff">12288</span>
+</span></span></code></pre></div><p>Read <code>trial_margin_gib</code> under <code>f16</code>. A negative number means the trial exceeds the memory budget. If <code>above_cap</code> is true, shorten the context even if the margin is positive. Count chat history, tool results and the reply toward that limit. For example, allowing 2,048 tokens for an answer leaves 10,240 for everything else in a 12,288-token session.</p>
+<p>In an <a href="https://raw.githubusercontent.com/ollama/ollama/main/docs/faq.mdx">Ollama session</a>, enter <code>/set parameter num_ctx 12288</code> with the matching model loaded. In <a href="https://raw.githubusercontent.com/ggml-org/llama.cpp/master/tools/server/README.md">llama.cpp&rsquo;s server</a>, use <code>-c 12288 -np 1 -ctk f16 -ctv f16</code> for one slot with f16 keys and values. Check the runtime log for the allocated context, cache type and device placement. In Ollama, <code>ollama ps</code> also shows the processor split.</p>
+<p>Run a representative long prompt and generate the full reply you need. Check for truncation, peak device memory and unexpected CPU placement. If memory runs short, retry at 8,192, which frees another GiB in this example. If the prompt itself is too long, split the document first. When <a href="/posts/local-ai-agents-guide-2026/">serving several agents on one model</a>, budget for simultaneous sequences: two independent 12,288-token caches at this rate cost 6 GiB. Ollama documents how parallel requests increase context allocation. Don&rsquo;t assume each server slot gets the entire configured context.</p>
+<h2 id="which-model-leaves-more-room-on-16-gib">Which model leaves more room on 16 GiB?</h2>
+<p><a href="https://huggingface.co/mistralai/Mistral-Small-3.1-24B-Instruct-2503/raw/main/README.md">Mistral Small 3.1</a> advertises 128K, well above <a href="https://huggingface.co/Qwen/Qwen3-8B/raw/main/README.md">Qwen3-8B&rsquo;s native 32,768</a>. On 16 GiB the order reverses. Mistral&rsquo;s 13.3495 GiB file leaves only 1.6505 GiB after the reserve, enough for an estimated <strong>10,816 tokens</strong>. Qwen3-8B leaves 10.3175 GiB and reaches its 32,768 cap. Even with reserves of 0 or 2 GiB, Mistral gets 17,370 or 4,263 while Qwen stays at 32,768.</p>
+<p>The table gives <strong>capped token estimates</strong> for one sequence with f16 keys and values. Each column is a memory budget in GiB (2³⁰ bytes). Assume the whole Q4_K_M file occupies device memory, reserve 1 GiB for other allocations and retain every layer&rsquo;s cache. Zero means the file plus reserve exhausts the budget under those assumptions.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Model</th>
+					<th style="text-align: right">8</th>
+					<th style="text-align: right">12</th>
+					<th style="text-align: right">16</th>
+					<th style="text-align: right">24</th>
+					<th style="text-align: right">48</th>
+					<th style="text-align: right">64</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>Qwen3-8B</td>
+					<td style="text-align: right">16,875</td>
+					<td style="text-align: right">32,768</td>
+					<td style="text-align: right">32,768</td>
+					<td style="text-align: right">32,768</td>
+					<td style="text-align: right">32,768</td>
+					<td style="text-align: right">32,768</td>
+			</tr>
+			<tr>
+					<td>Qwen3-32B</td>
+					<td style="text-align: right">0</td>
+					<td style="text-align: right">0</td>
+					<td style="text-align: right">0</td>
+					<td style="text-align: right">18,821</td>
+					<td style="text-align: right">32,768</td>
+					<td style="text-align: right">32,768</td>
+			</tr>
+			<tr>
+					<td>Qwen3-30B-A3B</td>
+					<td style="text-align: right">0</td>
+					<td style="text-align: right">0</td>
+					<td style="text-align: right">0</td>
+					<td style="text-align: right">32,768</td>
+					<td style="text-align: right">32,768</td>
+					<td style="text-align: right">32,768</td>
+			</tr>
+			<tr>
+					<td>gpt-oss-20b¹</td>
+					<td style="text-align: right">0</td>
+					<td style="text-align: right">3,792</td>
+					<td style="text-align: right">91,173</td>
+					<td style="text-align: right">131,072</td>
+					<td style="text-align: right">131,072</td>
+					<td style="text-align: right">131,072</td>
+			</tr>
+			<tr>
+					<td>Mistral Small 3.1 24B</td>
+					<td style="text-align: right">0</td>
+					<td style="text-align: right">0</td>
+					<td style="text-align: right">10,816</td>
+					<td style="text-align: right">63,245</td>
+					<td style="text-align: right">131,072</td>
+					<td style="text-align: right">131,072</td>
+			</tr>
+	</tbody>
+</table>
+<p>¹ The <a href="https://huggingface.co/openai/gpt-oss-20b/raw/6cee5e81ee83917806bbde320786a8fb61efebee/config.json">gpt-oss-20b config</a> alternates 12 full-attention layers with 12 sliding layers. Charging all 24 for every token overstates storage if the runtime keeps only the last 128 positions in sliding layers. At 32,768 tokens that policy would cost about 0.753 GiB of f16 payload instead of 1.5 GiB. The table assumes full retention for comparison, not a particular backend&rsquo;s allocation policy.</p>
+<p>Use the <a href="/posts/qwen-3-full-lineup-guide-2026/">Qwen3 size and memory guide</a> to distinguish the dense 32B model from 30B-A3B. All three Qwen files here say 32,768, even though their configs list 40,960 positions. This calculation uses the files without YaRN extension. A memory estimate also says nothing about recall near the end of a document; see <a href="/posts/llm-context-window-comparison-2026/">advertised versus effective context windows</a>.</p>
+<h2 id="why-the-cap-changes-the-comparison">Why the cap changes the comparison</h2>
+<p>The <a href="https://raw.githubusercontent.com/ggml-org/ggml/master/docs/gguf.md">GGUF metadata fields</a> give the layer count, KV head count and key and value widths. A token stores a key and a value for each KV head in each retained layer. For the 32B file that&rsquo;s 64 layers × 8 KV heads × (128 + 128) elements × 2 bytes = 262,144 bytes per token, or 250 MiB per 1,000 tokens. Using its 64 query heads instead of 8 KV heads would overcount eightfold.</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>cache bytes = max(0, (card GiB - reserve GiB) × 2^30 - file bytes)
+</span></span><span style="display:flex;"><span>raw tokens  = floor(cache bytes / bytes per token)
+</span></span><span style="display:flex;"><span>estimate    = min(raw tokens, GGUF context length)
+</span></span></code></pre></div><p>Here is the intermediate arithmetic at <strong>24 GiB</strong>. The cost column is f16 KiB per token. Raw tokens express the cache budget in token units, even when the model can&rsquo;t use that many. Calculations use exact file bytes before rounding.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Model</th>
+					<th style="text-align: right">KiB</th>
+					<th style="text-align: right">Cache GiB</th>
+					<th style="text-align: right">Raw tokens</th>
+					<th style="text-align: right">Capped</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>Qwen3-8B</td>
+					<td style="text-align: right">144</td>
+					<td style="text-align: right">18.318</td>
+					<td style="text-align: right">133,384</td>
+					<td style="text-align: right">32,768</td>
+			</tr>
+			<tr>
+					<td>Qwen3-32B</td>
+					<td style="text-align: right">256</td>
+					<td style="text-align: right">4.595</td>
+					<td style="text-align: right">18,821</td>
+					<td style="text-align: right">18,821</td>
+			</tr>
+			<tr>
+					<td>Qwen3-30B-A3B</td>
+					<td style="text-align: right">96</td>
+					<td style="text-align: right">5.647</td>
+					<td style="text-align: right">61,684</td>
+					<td style="text-align: right">32,768</td>
+			</tr>
+			<tr>
+					<td>gpt-oss-20b¹</td>
+					<td style="text-align: right">48</td>
+					<td style="text-align: right">12.174</td>
+					<td style="text-align: right">265,936</td>
+					<td style="text-align: right">131,072</td>
+			</tr>
+			<tr>
+					<td>Mistral Small 3.1 24B</td>
+					<td style="text-align: right">160</td>
+					<td style="text-align: right">9.651</td>
+					<td style="text-align: right">63,245</td>
+					<td style="text-align: right">63,245</td>
+			</tr>
+	</tbody>
+</table>
+<p>After caps, gpt-oss-20b gets 131,072 / 63,245 ≈ <strong>2.07×</strong> the Mistral estimate. Qwen3-8B gets 32,768 / 18,821 ≈ <strong>1.74×</strong> the 32B estimate. Neither ratio measures throughput or successful retrieval.</p>
+<p>The 1 GiB reserve is an adjustable assumption for buffers and other device use. Even the raw ranking can change: with no reserve, 30B-A3B leads Mistral 72,607 to 69,799. With 1 GiB it trails 61,684 to 63,245. Mistral leads after caps in both cases. For Qwen3-32B, raising the reserve to 2 GiB drops the estimate to 14,725, below a 16,384 trial but still above 12,288.</p>
+<p>Weight quantization and cache precision are separate choices. <a href="https://raw.githubusercontent.com/ggml-org/llama.cpp/master/ggml/src/ggml-common.h">GGML&rsquo;s q8_0 block</a> stores 32 values plus a two-byte scale in 34 bytes. With both caches in that format, the 32B payload falls to 139,264 bytes per token before padding. Check backend support and output quality before relying on that saving. The file size itself is a proxy: placement, alignment and runtime buffers can change <a href="/posts/best-local-llm-models-2026/">weights-only memory estimates</a>. For a larger model, compare the <a href="/posts/local-llm-rig-cost-payback-2026/">70B cache calculation</a>.</p>
+<h2 id="reproduce-the-estimates">Reproduce the estimates</h2>
+<p>Download the <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/local-llm-usable-context-budget-2026/kv_budget_table.py">table generator</a>, <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/local-llm-usable-context-budget-2026/test_budget.py">fixture tests</a> and reader into one directory. The <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/local-llm-usable-context-budget-2026/kv_budget_table.json">generated JSON</a> includes both precisions and a 16,384-token comparison trial. The <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/local-llm-usable-context-budget-2026/how-to-reproduce.md">method and run record</a> explains the header checks and limits.</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-sh" data-lang="sh"><span style="display:flex;"><span>python3 -B test_budget.py
+</span></span><span style="display:flex;"><span>python3 -B kv_budget_table.py
+</span></span><span style="display:flex;"><span>python3 -B kv_budget_table.py --reserve <span style="color:#ae81ff">2</span> --output reserve2.json
+</span></span></code></pre></div><p>The reader supports single-file, little-endian GGUF v2 and v3 with explicit, uniform head dimensions for the architectures here. It reads metadata, not tensor contents. The generator uses saved header fields and file sizes, so you can rebuild the tables without downloading weights.</p>
+<p>Each row below links a specific Q4_K_M download and the matching upstream geometry. All five headers agree with the configs on layers, attention heads, KV heads and head width. Compare your complete file&rsquo;s SHA-256 with the repository&rsquo;s LFS digest before using its row. The checks here covered byte ranges, not whole-file downloads.</p>
+<ul>
+<li><a href="https://huggingface.co/bartowski/Qwen_Qwen3-8B-GGUF/resolve/0b69f75b7472688e6808490aa2b85efdb81b5ce7/Qwen_Qwen3-8B-Q4_K_M.gguf">Qwen3-8B</a> (<a href="https://huggingface.co/Qwen/Qwen3-8B/raw/b968826d9c46dd6066d109eabc6255188de91218/config.json">config</a>, <a href="https://huggingface.co/api/models/bartowski/Qwen_Qwen3-8B-GGUF?blobs=true">LFS listing</a>): <code>54fffa050078e984116639c83dfb64b5aa6d4cd474e018b076777c632bbccccd</code></li>
+<li><a href="https://huggingface.co/bartowski/Qwen_Qwen3-32B-GGUF/resolve/533fbb1ae5f2ce96c9171acc169e1f68f9352eca/Qwen_Qwen3-32B-Q4_K_M.gguf">Qwen3-32B</a> (<a href="https://huggingface.co/Qwen/Qwen3-32B/raw/9216db5781bf21249d130ec9da846c4624c16137/config.json">config</a>, <a href="https://huggingface.co/api/models/bartowski/Qwen_Qwen3-32B-GGUF?blobs=true">LFS listing</a>): <code>e41ec56ddd376963a116da97506fadfccb50fb402bb6f3cb4be0bc179a582bd6</code></li>
+<li><a href="https://huggingface.co/bartowski/Qwen_Qwen3-30B-A3B-GGUF/resolve/46f17e079cba70b04390bef39b57d2783e9fd015/Qwen_Qwen3-30B-A3B-Q4_K_M.gguf">Qwen3-30B-A3B</a> (<a href="https://huggingface.co/Qwen/Qwen3-30B-A3B/raw/ad44e777bcd18fa416d9da3bd8f70d33ebb85d39/config.json">config</a>, <a href="https://huggingface.co/api/models/bartowski/Qwen_Qwen3-30B-A3B-GGUF?blobs=true">LFS listing</a>): <code>a015794bfb1d69cb03dbb86b185fb2b9b339f757df5f8f9dd9ebdab8f6ed5d32</code></li>
+<li><a href="https://huggingface.co/unsloth/gpt-oss-20b-GGUF/resolve/d449b42d93e1c2c7bda5312f5c25c8fb91dfa9b4/gpt-oss-20b-Q4_K_M.gguf">gpt-oss-20b</a> (<a href="https://huggingface.co/openai/gpt-oss-20b/raw/6cee5e81ee83917806bbde320786a8fb61efebee/config.json">config</a>, <a href="https://huggingface.co/api/models/unsloth/gpt-oss-20b-GGUF?blobs=true">LFS listing</a>): <code>c27536640e410032865dc68781d80a08b98f8db5e93575919af8ccc0568aeb4f</code></li>
+<li><a href="https://huggingface.co/unsloth/Mistral-Small-3.1-24B-Instruct-2503-GGUF/resolve/d63ca9416f5db4f54a78145fb9a025317a57289f/Mistral-Small-3.1-24B-Instruct-2503-Q4_K_M.gguf">Mistral-Small-3.1-24B</a> (<a href="https://huggingface.co/mistralai/Mistral-Small-3.1-24B-Instruct-2503/raw/6422280d08bb8453a133c022ef110d6fdef41559/config.json">config</a>, <a href="https://huggingface.co/api/models/unsloth/Mistral-Small-3.1-24B-Instruct-2503-GGUF?blobs=true">LFS listing</a>): <code>6d670773c3908584349d41a5048d1472226b593c881fd394e8ac196c802e81e2</code></li>
+</ul>
+]]></content:encoded></item></channel></rss>
