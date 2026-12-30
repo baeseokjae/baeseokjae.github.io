@@ -1,142 +1,85 @@
 ---
-cover:
-  alt: 'Best Local LLM Models 2026: Verified Sizes, Hardware and Use Cases'
-  image: /images/best-local-llm-models-2026.png
-  relative: false
+title: "Best local LLMs for 8, 16 or 24 GiB of VRAM"
+description: "Try Qwen3.5 4B at 8 GiB, Gemma 4 12B at 16 GiB or Qwen3.8 27B Q4 at 24 GiB. These picks use file sizes, not measured GPU memory."
 date: 2026-05-06 12:04:16+00:00
-description: A local LLM selection guide with corrected model identities, hardware estimates, privacy
-  limits, and a cost model that separates assumptions from measurements.
+lastmod: 2026-12-30T15:53:50+00:00
 draft: false
 schema: schema-best-local-llm-models-2026
-tags:
-- local LLM
-- open source AI
-- Ollama
-- Llama
-- Qwen
-- Phi-4
-- LLM benchmarks
-- AI hardware
-title: 'Best Local LLM Models 2026: Verified Sizes, Hardware and Use Cases'
-lastmod: 2026-10-07 00:00:00+00:00
+tags: [local LLM, Ollama, Qwen, Gemma, AI hardware]
+cover:
+  image: /images/best-local-llm-models-2026.png
+  alt: "Qwen3.8 27B model and projector files: Q4 at 16.52 GiB falls below a 21 GiB example budget, while Q8 at 27.92 GiB exceeds it."
+  relative: false
+  hidden: false
+  hiddenInSingle: false
 ---
 
-Choosing a local LLM starts with the exact model identity and the resources it needs. This guide covers the families discussed in the original article and explains how to evaluate their fit. It does not present a locally measured benchmark leaderboard.
+For short chats on an 8 GiB graphics card, start with **Qwen3.5 4B**. For document work on 16 GiB, try **Gemma 4 12B**. On 24 GiB, try **Qwen3.8 27B Q4** if a smaller model misses details you need. The Q8 version of that same model exceeds 24 GiB before you even add the conversation.
 
-> **Correction — October 7, 2026:** Llama 3.3 was incorrectly described as an 8B model, and Mistral Small 3 as a 7B model. Their correct sizes are 70B and 24B. The previous hardware-speed table, blanket privacy claims and inconsistent cloud-cost calculations have also been removed or corrected.
+## Which Ollama tag should you download?
 
-## Model Identities to Check Before Downloading
+These are first choices for one user trying to keep the model on a discrete GPU. The December 30, 2026 comparison uses Ollama's file listings. It doesn't measure speed, answer quality or peak memory.
 
-| Model | Correct identity | Selection consideration |
-|---|---|---|
-| [Llama 3.3](https://ollama.com/library/llama3.3) | 70B instruction-tuned model | A large-memory option, not an 8B laptop model |
-| [Qwen2.5-Coder](https://ollama.com/library/qwen2.5-coder) | Code-specialized family with size-specific tags | Distinguish it from general Qwen2.5 models |
-| [Phi-4](https://huggingface.co/microsoft/phi-4) | 14B model | Evaluate the exact checkpoint rather than combining Phi variants |
-| [Mistral Small 3](https://mistral.ai/news/mistral-small-3/) | 24B model | Distinct from Mistral 7B and later Small releases |
-| [DeepSeek-R1](https://huggingface.co/deepseek-ai/DeepSeek-R1) | Full 671B-total MoE model plus separately named distilled models | Smaller distills are not the full model at a different precision |
+| VRAM | Exact tag | Download layers |
+|---|---|---:|
+| 8 GiB | [qwen3.5:4b-q4_K_M](https://ollama.com/library/qwen3.5:4b-q4_K_M) | [3.324 GB](https://registry.ollama.ai/v2/library/qwen3.5/manifests/4b-q4_K_M) |
+| 16 GiB | [gemma4:12b-it-qat](https://ollama.com/library/gemma4:12b-it-qat) | [7.151 GB](https://registry.ollama.ai/v2/library/gemma4/manifests/12b-it-qat) |
+| 24 GiB | [qwen3.8:27b-q4_K_M](https://ollama.com/library/qwen3.8:27b-q4_K_M) | [17.742 GB](https://registry.ollama.ai/v2/library/qwen3.8/manifests/27b-q4_K_M) |
 
-These are candidates from this article's scope, not a claim that all newer releases have been assessed. For the original Qwen3 family, use the [size- and version-specific guide](/posts/qwen-3-full-lineup-guide-2026/).
+The links in the last column open Ollama's manifests, the lists of files behind each tag. Add the sizes of all layers and divide by a billion for decimal GB. A local copy of a layer can reduce the actual transfer. Check the manifest again before a large download because tags can change.
 
-### Llama 3.3 70B
+For memory planning, count just the model and its companion projector, even if your task uses only text. Divide their combined bytes by 1,073,741,824 for GiB. That gives **3.10, 6.66 and 16.52 GiB** respectively. I set aside 3 GiB on each card for the runtime, context cache and other GPU use. That's a planning assumption. A long document or multiple sessions may need more.
 
-The checked [Ollama listing](https://ollama.com/library/llama3.3) contains the 70B model and shows an approximately 43 GB default artifact. That download size is not a complete runtime memory requirement. The earlier 6–8 GB and laptop throughput claims referred to a model identity that did not match Llama 3.3 and should not guide a purchase.
+**Why Gemma on 16 GiB?** It leaves 6.34 GiB after that reserve. If your task is text reasoning, [gpt-oss:20b](https://ollama.com/library/gpt-oss:20b) is another candidate, but its [MXFP4 model layer](https://registry.ollama.ai/v2/library/gpt-oss/manifests/20b) takes about 12.85 GiB on disk. That leaves only 0.15 GiB against the same 13 GiB budget. I'd try Gemma first if keeping a whole document in context matters.
 
-### Mistral Small 3 24B
+**On a shared-memory laptop**, the operating system and your other apps draw from the same pool. Suppose you leave 6 GiB for them and runtime overhead. On a 16 GiB laptop that leaves 10 GiB, enough on paper for Gemma but not the gpt-oss file. At 32 GiB, a 26 GiB budget puts Qwen3.8 Q4 on the shortlist. If you see heavy swapping with your usual apps open, step down a size.
 
-Mistral's [release announcement](https://mistral.ai/news/mistral-small-3/) specifies 24B parameters. Ollama lists the corresponding model under [`mistral-small:24b`](https://ollama.com/library/mistral-small), with an approximately 14 GB default artifact. An artifact that occupies 14 GB does not leave adequate runtime and operating-system headroom on every 16 GB machine. The former 7B/50-tokens-per-second recommendation was not supported.
+## Why Q4 and Q8 change the 24 GiB decision
 
-### Qwen, Phi and DeepSeek Families
+With 3 GiB set aside, the files have a 21 GiB budget. Compare the two builds of Qwen3.8 27B:
 
-Use a complete model name when recording an evaluation. `qwen2.5:14b` and `qwen2.5-coder:14b` identify different choices. Phi-4 and Phi-4-mini are different checkpoints. An R1 distill inherits a smaller underlying architecture and must be evaluated in its own right.
+- [Q4_K_M manifest](https://registry.ollama.ai/v2/library/qwen3.8/manifests/27b-q4_K_M): add 16,810,714,464 model bytes and 931,146,016 projector bytes. That's 16.52 GiB, leaving 4.48 GiB inside the budget.
+- [Q8_0 manifest](https://registry.ollama.ai/v2/library/qwen3.8/manifests/27b-q8_0): add 29,047,084,384 model bytes and the same 931,146,016 projector bytes. That's 27.92 GiB. Even without the projector, the [Q8 build](https://ollama.com/library/qwen3.8:27b-q8_0) needs 27.05 GiB just to store the model file.
 
-A task-specific benchmark can help shortlist candidates, but it does not establish the best model for every coding, math or assistant workload. A visible reasoning trace also does not prove that the explanation is correct or faithfully reveals how the answer was produced.
+That rules out Q8 for this full-GPU estimate. You could split the work between CPU and GPU if the longer wait is acceptable. The file comparison can't tell you whether Q8 would improve an answer.
 
-## Local Inference: Control, Privacy and Costs
+A newer release doesn't necessarily fit either. [Qwen's December 7 update](https://huggingface.co/Qwen/Qwen4-35B-A3B) changed the multi-token prediction module without changing the main weights. The [Qwen4 35B-A3B Q4 build](https://ollama.com/library/qwen4:35b-a3b-q4_K_M) has a [33.60 GiB model file](https://registry.ollama.ai/v2/library/qwen4/manifests/35b-a3b-q4_K_M). If two downloads with similar names differ sharply in size, [check the quantization behind the tag](/posts/ollama-tag-quant-bits-per-weight-audit-2026/) before choosing.
 
-Local execution can keep model inference on your own hardware. That property does not automatically extend to embeddings, web search, plugins, telemetry or a remotely hosted model selected through the same application. Ollama's [FAQ](https://docs.ollama.com/faq) explicitly distinguishes its local and cloud features.
+## Try one task with a known answer
 
-For sensitive data, document each component that can send a request off the machine and verify the configured path. Where offline operation is required, test the intended workflow after dependencies and weights are available, with external network access disabled. An application's location alone is not proof of regulatory compliance.
-
-Local inference also shifts costs. You may replace a hosted token bill with equipment, power, maintenance and administration. Whether that is cheaper depends on utilization, model quality and workload, rather than a universal monthly-token threshold.
-
-## Hardware Planning: Start with Weights, Then Add Runtime Memory
-
-An approximate weight-only calculation is `parameter count × bits per weight ÷ 8`. Using rounded parameter counts and decimal GB gives:
-
-| Size | Idealized 4-bit weights | 16-bit weights |
-|---|---|---|
-| 7B | 3.5 GB | 14 GB |
-| 14B | 7 GB | 28 GB |
-| 24B | 12 GB | 48 GB |
-| 70B | 35 GB | 140 GB |
-
-These are arithmetic estimates. Quantization metadata, mixed precision, KV cache, temporary buffers and other applications add to memory use. Actual downloaded artifacts can be larger than the idealized estimate. Longer context and concurrent requests can increase runtime requirements.
-
-On Apple Silicon, the GPU is integrated and shares memory with the rest of the system. That is different from CPU-only inference. On a machine with a discrete GPU, offloading to system RAM can enable a larger model, but its speed must be measured. Neither setup guarantees the throughput previously claimed in this article.
-
-### Quantization Is a Tradeoff to Measure
-
-Lower-bit weights generally reduce storage, but quality and speed effects depend on the model, quantization method, backend and task. Q4_K_M is one option to evaluate; it is not a guarantee of less than a fixed percentage of quality loss. More available memory also does not automatically make Q8 the best choice when context or concurrency matters more.
-
-## Runtime Selection and API Compatibility
-
-Choose a runtime by operating-system support, model format, deployment needs and the controls your application requires. Verify those requirements against the current documentation of [Ollama](https://docs.ollama.com/), [LM Studio](https://lmstudio.ai/docs) or [llama.cpp](https://github.com/ggml-org/llama.cpp). The earlier platform matrix and universal performance rankings have been removed because they were not adequately supported.
-
-Ollama's native API and its OpenAI-compatible endpoints are separate interfaces. The latter implements parts of the OpenAI API; it does not guarantee support for every feature of every client. See the [compatibility documentation](https://docs.ollama.com/api/openai-compatibility).
-
-## Local Versus Cloud: An Explicit Cost Example
-
-Use the provider's current rate for the exact model, input/output mix, caching and billing mode. The calculation is:
-
-```text
-cloud token cost = input_tokens / 1,000,000 × input_rate
-                 + output_tokens / 1,000,000 × output_rate
-```
-
-For an **illustrative, non-provider-specific** rate of $2 per million input tokens and $10 per million output tokens:
-
-| Monthly workload | Calculation | Token cost |
-|---|---|---|
-| 4M input + 1M output | 4 × $2 + 1 × $10 | $18 |
-| 40M input + 10M output | 40 × $2 + 10 × $10 | $180 |
-
-These are hypothetical examples, not current product quotations. Tool calls, storage and other charges are excluded. The previous claim that 50M tokens necessarily cost thousands of dollars per month did not follow from the rates shown.
-
-For local operation, estimate monthly equipment allocation or rental, electricity, maintenance and any remote services. Keep cash expenditure separate from an accounting allocation of an already purchased machine. Compare equivalent task quality and usable capacity. A cheaper run that needs substantially more correction may cost more overall.
-
-## Getting Started Without Assuming a Hardware Fit
-
-Choose a verified smaller checkpoint for an initial trial and inspect it before increasing size. This documentation-based example does not certify performance on your machine:
+With Ollama installed, use the [Ollama CLI](https://docs.ollama.com/cli) to start the small candidate. Substitute the exact tag from your row if you prefer.
 
 ```bash
-ollama pull qwen2.5-coder:7b
-ollama show qwen2.5-coder:7b
-ollama run qwen2.5-coder:7b
-ollama ps
+ollama run qwen3.5:4b-q4_K_M
 ```
 
-The exact tags are listed in the [Qwen2.5-Coder catalog](https://ollama.com/library/qwen2.5-coder). In `ollama ps`, inspect whether the model is loaded on the CPU, GPU or a mixture. Save the configuration when comparing another candidate.
+Give it a short note: "Order A17 ships Friday. Correction: A17 ships Tuesday. Order B20 still ships Friday." Ask for the final shipping day of each order and the sentence that changed A17. A useful answer keeps B20 on Friday and quotes the Tuesday correction.
 
-Use a handful of tasks drawn from your own work. Check factual answers against known references and code against tests. Record failures, memory use and elapsed time, then decide whether a larger checkpoint improves enough to justify its cost.
+Now put the original dates near the start of a document as long as your usual input, with the correction near the end. Ask again in a fresh chat. Record the answer and time to completion for each candidate. If both get it right, use the smaller one unless the larger one earns its extra memory on harder examples from your work.
 
-## FAQ
+For code, use a failing test in a disposable checkout instead. Keep the same starting revision and check for regressions. If you already use [Qwen2.5-Coder 7B](https://ollama.com/library/qwen2.5-coder:7b), keep it as a baseline and [compare coding models on the same repository task](/posts/best-ollama-models-coding-2026/).
 
-### Can I run Llama 3.3 as an 8B model?
+## When a short prompt works but a full document fails
 
-The model covered here is 70B. An 8B model from another Llama release is a separate model and needs its own card and evaluation.
+Run `ollama ps` in another terminal while the model is loaded. Record the PROCESSOR split and allocated CONTEXT alongside the model ID and Ollama version.
 
-### How much RAM is enough?
+- If you want GPU-only operation but see a CPU split, lower the slider in [Ollama's context settings](https://docs.ollama.com/context-length) only if your prompt and reply will still fit. Reload the model, repeat the same prompt and run `ollama ps` again. Compare PROCESSOR and CONTEXT with your first reading. If you need the full context, try a smaller model instead.
+- If the model misses the first date, don't assume it forgot. [Check whether Ollama dropped part of the prompt](/posts/ollama-silent-context-truncation-2026/) before switching models. A wrong answer alone doesn't prove truncation.
 
-There is no universal minimum for a parameter class. Check the actual artifact and include context, runtime overhead, concurrency and operating-system needs.
+The [Qwen3 example of estimating context from a GGUF header](/posts/local-llm-usable-context-budget-2026/) shows how cache size affects the calculation. Its reader doesn't support any of the three picks above.
 
-### Is Phi-4 definitely better than Llama 3.3 for math?
+## What stays local?
 
-This article does not establish that ranking. The previous comparison used an incorrect Llama model identity and lacked a reproducible common evaluation setup.
+[Ollama's FAQ](https://docs.ollama.com/faq) describes how to disable cloud features with `OLLAMA_NO_CLOUD=1` and restart Ollama. Check the client separately for remote search, logging and file uploads before using private documents. Running the model on your computer doesn't establish what a connected app sends elsewhere.
 
-### Does running on a Mac mean CPU-only inference?
+## Is a bigger GPU worth buying?
 
-No. Apple Silicon systems include an integrated GPU. Verify which backend the runtime uses and how much shared memory remains available.
+Suppose an API charged $2 per million input tokens and $10 per million output tokens in US dollars. Four million in and one million out would cost $18 per month (4 × $2 + $10). At 40 million in and 10 million out, that becomes $180. These hypothetical rates exclude tools, storage and discounts.
 
-### Does a local model guarantee no data leaves the machine?
+Only count API work the local model can replace at acceptable quality. If you still send long documents to the API, exclude them from expected savings before you [compare hardware payback and electricity costs](/posts/local-llm-rig-cost-payback-2026/).
 
-No. Inspect the full application, selected endpoint and connected tools. Local weights alone do not establish that the surrounding workflow is offline.
+## Correction to the original model list
+
+On October 7, 2026, this guide corrected [Llama 3.3](https://ollama.com/library/llama3.3:70b) from 8B to 70B and [Mistral Small 3](https://mistral.ai/news/mistral-small-3/) from 7B to 24B. It also removed the unsupported speed table and revised the privacy and cost claims.
+
+For older downloads, [Phi-4](https://huggingface.co/microsoft/phi-4) is 14B and [full DeepSeek-R1](https://huggingface.co/deepseek-ai/DeepSeek-R1) has 671B total parameters. Its smaller distills are separate models. The [original Qwen3 lineup](/posts/qwen-3-full-lineup-guide-2026/) also has its own size names, distinct from the Qwen3.5 and Qwen3.8 tags above.
