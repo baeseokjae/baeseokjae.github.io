@@ -1,142 +1,81 @@
 ---
-cover:
-  alt: 'Best CodeRabbit Alternatives in 2026: Top AI Code Review Tools'
-  image: /images/coderabbit-alternatives-comparison-2026.png
-  relative: false
+title: 'CodeRabbit alternatives: Can $300 cover 250 PR reviews?'
+description: 'Compare seven alternatives with CodeRabbit for ten developers. See when file counts change the bill and which reviews carry over to Bitbucket Cloud.'
 date: 2026-05-06 06:05:10+00:00
-description: The 7 best CodeRabbit alternatives in 2026 ranked by accuracy, price,
-  and platform—Qodo Merge, Greptile, BugBot, and more.
+lastmod: 2027-01-01T15:45:00Z
 draft: false
 schema: schema-coderabbit-alternatives-comparison-2026
-tags:
-- code review
-- AI tools
-- developer tools
-- pull request
-- code quality
-title: 'Best CodeRabbit Alternatives in 2026: Top AI Code Review Tools'
+review_vertical: development
+review_format: comparison
+evidence_mode: documentation
+tags: [code review, AI tools, developer tools, pull request, code quality]
+cover:
+  image: /images/coderabbit-alternatives-comparison-2026.png
+  alt: 'CodeRabbit alternatives budget example: $300 divided by 250 monthly PR reviews leaves $1.20 per review.'
+  relative: false
+  hidden: false
+  hiddenInSingle: false
 ---
 
-CodeRabbit alternatives worth considering in 2026 include Qodo Merge (highest benchmark accuracy at 60.1% F1), Greptile (82% bug catch rate for complex codebases), Cursor BugBot (adaptive learning rules), GitHub Copilot Code Review (no extra cost for Enterprise subscribers), Codacy ($15/user all-in-one), and SonarQube (compliance-first teams). Each solves a specific gap that leads teams away from CodeRabbit.
+Keep CodeRabbit Essentials if you pay by usage and each of your 250 monthly reviews covers at most 25 files. That costs $250 before extras. Ten [CodeAnt AI Code Review seats](https://codeant.ai/pricing) cost $300 on monthly billing, or $50 more.
 
-## Why Developers Are Looking for CodeRabbit Alternatives in 2026
+If 51 reviews cover 26 files each and the rest stay small, CodeRabbit reaches $301. For a move to Bitbucket Cloud on a $300 budget, I’d try Greptile Base at $250 first. CodeAnt fits too, but saves just $1 on monthly billing.
 
-CodeRabbit is one of the most widely adopted AI code review tools—with over 2 million connected repositories and 13 million pull requests reviewed as of early 2026. But that market dominance masks real pain points that push engineering teams to look elsewhere. In independent testing across 309 PRs published this year, CodeRabbit scored 1/5 on completeness and 2/5 on depth. More tellingly, teams report three recurring problems: excessive noise (too many low-priority comments drowning signal), per-seat billing that becomes expensive at scale ($24/user/month), and surface-level reviews that miss logic bugs and cross-service dependencies in larger codebases. The AI code review market itself has exploded—47% of professional developers now use AI-assisted code review, up from 22% in 2024—so the number of credible alternatives has multiplied alongside demand. If CodeRabbit's noise-to-signal ratio, pricing model, or review depth no longer fits your team, 2026 is the best year yet to switch.
+Only annual billing puts CodeAnt below the $250 baseline. At $24 per developer per month, you pay $2,880 upfront for ten seats. That works out to $240 a month, a $10 saving if your workload stays the same.
 
-## Quick Comparison: Top CodeRabbit Alternatives at a Glance
+## What counts as a second review?
 
-The seven strongest CodeRabbit alternatives in 2026 span a wide range of price points, platform support, and review philosophies. Qodo Merge leads on raw accuracy (60.1% F1 score) and adds test generation no other tool matches. Greptile leads on recall for complex codebases (82% bug catch rate) but generates more noise. Cursor BugBot is the only tool with a genuine adaptive learning loop that personalizes comments to your team's actual review patterns over time. GitHub Copilot Code Review requires no extra spend for existing Copilot Enterprise subscribers. Codacy bundles the most capabilities per dollar at $15/user. SonarQube is the compliance standard for regulated industries. CodeAnt AI targets security-first workflows with deeper vulnerability scanning than general-purpose reviewers. The table below summarizes the key decision dimensions — price, platform coverage, and the single clearest use case for each tool — so you can shortlist two or three candidates before reading the detailed sections.
+Suppose a pull request changes a job’s default retry delay from five seconds to thirty. An unchanged helper still schedules the retry after five. A useful comment would name the helper and explain why the new default never takes effect. After the author fixes it, the reviewer needs to look at a different commit.
 
-| Tool | Price | Platforms | Best For |
-|------|-------|-----------|----------|
-| Qodo Merge | $19–$30/user/mo | GitHub, GitLab, Bitbucket, Azure | Highest accuracy + test generation |
-| Greptile | $30/seat + $1/review (after 50) | GitHub, GitLab | Deep codebase understanding |
-| Cursor BugBot | Included with Cursor Pro | GitHub, GitLab | Cursor-native teams |
-| GitHub Copilot Review | Included in Copilot Enterprise | GitHub | Teams already on Copilot |
-| Codacy | $15/user/mo | GitHub, GitLab, Bitbucket, Azure | All-in-one value (SAST+SCA+AI) |
-| SonarQube | From $0 (self-hosted) | GitHub, GitLab, Bitbucket, Azure | Compliance (OWASP, PCI DSS, HIPAA) |
-| CodeAnt AI | Contact sales | GitHub, GitLab, Bitbucket | Security-first review |
+For this example, ten developers open 200 private GitHub pull requests in a month. They request a fresh review after fixes on 50 of them. Assume all 250 reviews run and each counts separately on metered plans. That leaves **$1.20 per review**. A retry of an interrupted run may have different billing rules.
 
-## #1 Qodo Merge — Best Overall CodeRabbit Alternative
+## Monthly cost for the same pull requests
 
-Qodo Merge is the strongest overall CodeRabbit alternative in 2026, achieving the highest F1 score (60.1%) among eight AI code review tools in independent benchmarks—significantly ahead of CodeRabbit's showing in the same evaluation. Qodo 2.0, launched in February 2026, introduced a multi-agent architecture that runs parallel agents for bug detection, security scanning, code quality, and test coverage simultaneously rather than sequentially. The feature that genuinely differentiates Qodo from every other tool on this list is automatic unit test generation: when Qodo detects a coverage gap during a PR review, it auto-generates the missing tests and proposes them directly in the PR. Qodo Merge is built on PR-Agent, an open-source project with 8,500+ GitHub stars, which means teams with compliance or data-residency requirements can self-host it for free. Paid plans start at $19/user/month (Teams) or $30/user/month (Pro), undercutting CodeRabbit's $24/user. For teams that need both accuracy and a self-hosted option, Qodo is the clearest upgrade path from CodeRabbit.
+These are US dollar list-price calculations before tax, with ten billable people on seat plans. They exclude optional extras and migration work. Averages describe possible bills, not spending limits. I checked vendor documentation on January 1, 2027, without running the products or measuring detection rates.
 
-### What Makes Qodo's Multi-Agent Architecture Different?
-
-Traditional AI code review tools use a single pass—one model reads the diff and generates comments. Qodo 2.0's multi-agent architecture dispatches specialized agents in parallel: one focuses on bug patterns, another on security vulnerabilities, a third on code style and maintainability, and a fourth on test coverage gaps. Each agent has a narrower context window optimized for its task, which reduces hallucinations compared to a single general-purpose pass. The result in practice: higher precision on logic bugs and security issues, with fewer off-topic comments about whitespace or naming conventions that don't matter for the PR in question.
-
-### Qodo Merge Pricing
-
-- **Free**: Open-source self-hosting via PR-Agent (unlimited, full features minus cloud UI)
-- **Teams**: $19/user/month — cloud-hosted, team dashboards, Jira/Linear integration
-- **Pro**: $30/user/month — priority support, SSO, audit logs, advanced security rules
-
-## #2 Greptile — Best for Complex Codebases
-
-Greptile is the best CodeRabbit alternative for teams working in large, interconnected codebases where cross-file and cross-service context matters most. Greptile's own benchmarks show an 82% bug catch rate compared to CodeRabbit's 44%—nearly double—because Greptile indexes the entire repository rather than reviewing only the PR diff in isolation. It understands how a change in a payment service might break assumptions in an authentication module three files away. In March 2026, Greptile switched from flat per-seat billing to a hybrid model: $30/seat/month plus $1 per review after 50 reviews, which sparked significant backlash from open-source maintainers managing high-PR-volume repositories. Greptile Agent v4, released alongside the pricing change, reduced false positives compared to v3—but Greptile still generates 11 false positives per run versus CodeRabbit's 2, so teams that prioritize low noise should factor that trade-off into their decision. The accuracy advantage is real; the question is whether your team can triage the extra noise.
-
-### Greptile Pricing After the March 2026 Controversy
-
-The new pricing model ($30/seat + $1/review after 50) hit OSS maintainers hardest. A project with 10 contributors and 200 PRs/month would pay $300 base + $150 in overage = $450/month, versus roughly $240/month with CodeRabbit at the same seat count. For enterprise teams with controlled PR volume (under 50 reviews/seat/month), the math is cleaner and Greptile's accuracy advantage justifies the cost. For high-volume open-source or developer platform teams, the per-review model makes Greptile expensive fast.
-
-## #3 Cursor BugBot — Best for Cursor-Native Teams
-
-Cursor BugBot is the AI code review integration built directly into the Cursor IDE, and it's the best option for any team already using Cursor as its primary editor. BugBot has processed over 2 million PRs per month and achieved a flag resolution rate that grew from 52% at launch to over 70%—meaning 7 in 10 issues it flags are subsequently resolved by developers, a strong signal that its comments are actionable rather than noisy. The feature that distinguishes BugBot from other tools is its learning system: BugBot tracks developer downvotes and compares its automated comments against what human reviewers actually comment on, then creates persistent team-specific rules from those patterns. Over time, BugBot's comments increasingly mirror what your specific team cares about. It also supports one-click Autofix for many flagged issues, reducing the friction from "identified bug" to "fixed and committed." The main limitation is platform support: BugBot currently works only with GitHub and GitLab, which means teams on Bitbucket or Azure DevOps need to look elsewhere.
-
-### BugBot's Adaptive Learning: How It Works
-
-When a developer downvotes a BugBot comment ("this isn't relevant for our codebase"), that signal feeds back into a team rule that suppresses similar comments in future PRs. When a human reviewer posts a comment on a line BugBot didn't flag, BugBot records the pattern and starts flagging similar constructs going forward. This creates a flywheel: the more the team uses BugBot, the more calibrated it becomes to the team's specific conventions, tech stack quirks, and risk tolerance. No other tool on this list has an equivalent feedback loop.
-
-## #4 GitHub Copilot Code Review — Best for Teams Already on Copilot
-
-GitHub Copilot Code Review became available to all Copilot Enterprise subscribers at no additional cost in early 2026, making it the obvious default for any team already paying for Copilot Enterprise ($39/user/month). The integration is native to GitHub's PR interface, requiring zero additional setup or configuration—Copilot begins reviewing PRs automatically once enabled in repository settings. Review quality is solid for standard patterns (null pointer risks, missing error handling, common security antipatterns) but lags behind Qodo and Greptile on deep codebase reasoning and cross-file dependency analysis. For teams that want AI code review without adding a new vendor, managing a new integration, or paying more, Copilot Code Review is the frictionless choice. Its main limitation is GitHub exclusivity: it does not work with GitLab, Bitbucket, or Azure DevOps, which affects multi-platform engineering organizations.
-
-## #5 Codacy — Best Value All-in-One Platform
-
-Codacy is the best-value CodeRabbit alternative for teams that need more than just AI PR comments. At $15/user/month, Codacy bundles seven capabilities that would otherwise require separate tools: AI code review, static analysis (SAST), software composition analysis (SCA), security scanning, code coverage tracking, code duplication detection, and quality gates. CodeRabbit at $24/user provides AI review only, meaning teams that also need SAST or SCA pay for those separately on top. Codacy supports all four major platforms (GitHub, GitLab, Bitbucket, Azure DevOps) and covers 40+ programming languages. The trade-off is depth: Codacy's AI review comments are less contextually detailed than Qodo's or Greptile's for complex logic bugs, because Codacy's architecture prioritizes breadth across many quality dimensions rather than maximizing PR review accuracy. For teams running a lean toolchain where one platform doing eight things adequately beats three platforms doing three things well, Codacy wins on economics.
-
-## #6 SonarQube — Best for Compliance-Heavy Enterprise Teams
-
-SonarQube is not a direct CodeRabbit alternative for daily PR review speed, but it is the industry-standard tool for teams where compliance is non-negotiable. SonarQube supports OWASP Top 10, PCI DSS, HIPAA, and CWE audit frameworks out of the box, with evidence-ready reporting that satisfies security auditors and compliance officers. As of 2026, 78% of Fortune 500 companies have AI-assisted development in production, and SonarQube is the most common security gate in those environments. SonarQube Community Edition is free and self-hostable; Developer Edition (from approximately $150/year for 5 developers) adds branch analysis and IDE integration; Enterprise Edition adds portfolio management and security hotspot tracking. SonarQube's AI CodeFix feature, which suggests automated fixes for flagged issues, is newer and less mature than CodeRabbit's inline suggestions—but that is not why enterprises choose SonarQube. They choose it for the audit trail, the compliance framework coverage, and the SAST depth that goes far beyond what any AI PR reviewer provides.
-
-### When to Use SonarQube Alongside an AI PR Reviewer
-
-The most effective architecture in compliance-heavy teams is to run SonarQube as the security gate (blocking merges that violate OWASP rules) alongside a faster AI reviewer like Qodo or Codacy for everyday code quality comments. SonarQube's scan time (often several minutes on large codebases) makes it unsuitable as the sole PR reviewer for teams with high PR velocity. Use SonarQube for compliance; use an AI reviewer for developer experience.
-
-## #7 CodeAnt AI — Best for Security-First Code Review
-
-CodeAnt AI combines AI-powered code review with a security scanning layer that goes deeper than most general-purpose PR review tools. It targets teams where security review is not an afterthought but a primary workflow requirement—identifying injection vulnerabilities, authentication flaws, and data exposure risks at the PR stage rather than after deployment. Unlike CodeRabbit, which treats security comments as one category among many, CodeAnt AI structures its entire review pipeline around security-first heuristics: SQL injection, XSS, broken authentication, and sensitive data exposure get flagged with higher severity context and recommended remediation steps that reference relevant CVEs. The tool integrates into PR workflows the same way as other reviewers—bot comments on diffs—but the depth of the security commentary distinguishes it from generalist tools. CodeAnt AI is a newer entrant compared to the other tools on this list, with pricing available via enterprise contract rather than a published self-serve tier. Teams evaluating it should request a pilot with their own codebase to validate the security finding accuracy before committing, as public independent benchmark data is less available than for Qodo or Greptile. It is best evaluated as a security-review layer alongside a general AI reviewer, not as a sole replacement for CodeRabbit.
-
-## When to Stick with CodeRabbit
-
-CodeRabbit still wins in specific scenarios, and dismissing it entirely based on benchmark comparisons misses the cases where it genuinely outperforms. CodeRabbit produces the fewest false positives among all tools on this list—2 per run versus Greptile's 11—which matters in teams where review noise causes developers to ignore all AI comments. CodeRabbit has the most generous free tier (free for all open-source repositories, unlimited PRs), making it the default choice for OSS projects without budget. Its linter coverage is the broadest in the market, supporting custom rules for dozens of languages and frameworks out of the box. If your primary complaint about AI code review is noisy comments and you want maximum linter configurability, CodeRabbit's defaults are still well-tuned. The accuracy gap versus Qodo is real, but it is a trade-off against noise—not a clear-cut win for the alternatives in every context.
-
-## How to Choose the Right CodeRabbit Alternative for Your Team
-
-Choosing a CodeRabbit alternative depends on which problem you are actually trying to solve. The framework below maps team profiles to tools based on the criteria that matter most in practice.
-
-**By accuracy priority:** If catching the most bugs is your primary goal and your team can tolerate higher comment volume, use Qodo Merge (best F1 score) or Greptile (highest recall for complex codebases). If you need low noise even at the cost of some missed bugs, stay with CodeRabbit or switch to BugBot (70%+ resolution rate indicates high precision).
-
-**By budget:** Codacy ($15/user, all-in-one) beats CodeRabbit ($24/user, review only) on pure economics if you also need SAST or SCA. SonarQube Community Edition costs nothing for self-hosted teams willing to manage infrastructure. Qodo's open-source PR-Agent is free to self-host with full features.
-
-**By platform:** BugBot and GitHub Copilot Review are GitHub-only (BugBot also supports GitLab). Qodo Merge, Codacy, SonarQube, and CodeRabbit all support GitHub, GitLab, Bitbucket, and Azure DevOps—necessary for multi-platform organizations.
-
-**By team size and stage:** Startups on GitHub with Cursor as their IDE should start with BugBot (no additional cost, adaptive learning). Mid-size teams wanting accuracy over noise should try Qodo. Enterprise teams in regulated industries need SonarQube regardless of which AI reviewer they choose on top.
-
-**By compliance requirements:** SonarQube is mandatory for teams subject to OWASP, PCI DSS, or HIPAA audits. Codacy covers SCA compliance (license scanning) alongside AI review. None of the other tools provide audit-grade compliance reporting out of the box.
-
-| Team Profile | Recommended Tool | Reason |
+| Plan | Monthly calculation | Decision for Bitbucket Cloud |
 |---|---|---|
-| Startup on GitHub + Cursor | Cursor BugBot | Zero extra cost, adaptive |
-| Mid-size, accuracy-first | Qodo Merge | Highest F1, test generation |
-| Large complex codebase | Greptile | 82% catch rate, cross-file context |
-| Already on Copilot Enterprise | GitHub Copilot Review | No extra cost, native GitHub UX |
-| Lean toolchain, $15 budget | Codacy | SAST+SCA+AI in one platform |
-| Regulated industry | SonarQube | OWASP/PCI DSS/HIPAA compliance |
-| OSS, zero budget | PR-Agent (self-hosted) | Free, full features, open-source |
+| [CodeRabbit Essentials](https://docs.coderabbit.ai/management/plans) | 250 × $1 = $250 | Keep for small changes |
+| [CodeAnt AI Code Review](https://codeant.ai/pricing) | 10 × $30 = $300 monthly, or 10 × $24 = $240/month with annual prepayment | Pilot if you prefer a fixed seat price |
+| [Greptile Pro](https://www.greptile.com/pricing) | Base $250, Auto about $375 | Pilot Base only |
+| [Codacy Team](https://www.codacy.com/ai-reviewer) | 10 × $18 = $180, billed annually | Skip for full AI review after moving |
+| [Qodo](https://www.qodo.ai/pricing/) | 250 × $1.55 ≈ $387.50 | Check actual credit use first |
+| [Cursor Bugbot](https://docs.grok.com/build/agents-window/help/account-and-billing/bugbot-usage-based-billing) | $250 at $1 per run, $375 at $1.50 | Need a usage estimate |
+| [Copilot Balanced](https://docs.github.com/en/copilot/concepts/agent-capabilities/agent-powered-workflows-and-operations/code-review) | About $375 before allowances, plus runner costs | No confirmed destination support |
+| [SonarQube Server](https://www.sonarsource.com/plans-and-pricing/sonarqube/) | Annual license depends on lines of code | Consider for a rule-based gate instead |
 
----
+On Essentials, each block of 25 reviewed files costs one Carrot ($1), rounded up to a maximum base charge of $5 per review. A new review gets its own cap. Resuming the same one doesn't. For the example above, 199 small reviews plus 51 two-block reviews cost $199 + $102. Use the files CodeRabbit actually reviews, and check your agreement before applying this math to a seat plan.
 
-## FAQ
+Greptile charges $1 per credit on this plan. Base uses one credit and Auto averages about 1.5. Drop the 50 follow-ups and Auto falls to about $300, while Qodo still comes to about $310. Qodo pools credits across the team and can skip trivial changes, so count completed reviews rather than webhook events.
 
-The most common questions about CodeRabbit alternatives come down to three concerns: which tool is most accurate, which is cheapest, and which works on non-GitHub platforms. The short answers: Qodo Merge leads on accuracy benchmarks with a 60.1% F1 score; Codacy ($15/user) or PR-Agent (self-hosted, free) leads on cost; and Qodo, Codacy, and SonarQube all support the four major platforms (GitHub, GitLab, Bitbucket, Azure DevOps) while BugBot and Copilot Code Review are GitHub-centric. The five questions below address the specific scenarios teams ask about most often when evaluating whether to move away from CodeRabbit. Each answer is scoped to 2026 pricing and feature data, as several tools—Qodo 2.0, Greptile's billing model, and BugBot's resolution rate—changed materially this year compared to 2024 comparisons still circulating in search results. Use these answers to pressure-test whichever tool you are evaluating before committing to a trial.
+## What happens when the second review goes missing?
 
-### Is Qodo Merge better than CodeRabbit in 2026?
+Keep a behavior test in the repository. Use a fake clock to check that the job has not retried at five seconds and has retried once at thirty. Update the old test expectation only after the service owner confirms the new delay. Require passing CI and human approval on the latest commit under your [branch protection rules](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches). If the bot falls silent, assign someone to trace the helper before merging.
 
-In independent benchmarks, Qodo Merge scored the highest F1 score (60.1%) among eight AI code review tools tested in 2026, outperforming CodeRabbit on accuracy. Qodo also adds automatic unit test generation—a feature CodeRabbit does not have. However, CodeRabbit produces fewer false positives (2 per run vs. Qodo's higher volume), so teams that prioritize low noise may still prefer CodeRabbit despite the accuracy gap.
+### Three options to try on the destination repository
 
-### What is the cheapest CodeRabbit alternative?
+CodeRabbit lists [Bitbucket Cloud among its integrations](https://docs.coderabbit.ai/platforms/index). If the second push shows [Review rate limited](https://docs.coderabbit.ai/management/rate-limits), check the organization limit before requesting another run. A quiet thread on the first commit tells you nothing about the fix.
 
-Codacy at $15/user/month is the cheapest paid alternative and includes more capabilities than CodeRabbit (SAST, SCA, coverage, and AI review in one platform). For open-source or budget-zero teams, Qodo's PR-Agent is free to self-host with full features. GitHub Copilot Code Review is included at no extra cost for teams already on Copilot Enterprise ($39/user/month total).
+CodeAnt charges no per-review fee. [AI Code Review excludes scanners](https://codeant.ai/blogs/best-ai-code-review-tools). Code Quality and Code Security cost extra. After [setting up Bitbucket Cloud](https://docs.codeant.ai/setup/bitbucket), deliberately fail the retry test in repository CI and check that Bitbucket blocks the merge. If the second review never arrives, request it with `@codeant-ai: review` on the pull request.
 
-### Does Greptile work better than CodeRabbit for large codebases?
+Greptile lists [Bitbucket Cloud support](https://www.greptile.com/docs). If you automate follow-ups, inspect the [review result](https://www.greptile.com/docs/api-reference/v1/failed-and-skipped-reviews) even on HTTP 200. A skipped or failed review needs attention: restore repository access for `SCM_ACCESS_LOST` or check billing for `CREDITS_EXHAUSTED` before trying again.
 
-Yes, Greptile is specifically designed to index the full repository rather than reviewing only the PR diff, which is why it achieves an 82% bug catch rate compared to CodeRabbit's 44%. For large, interconnected codebases where a change in one service can break assumptions in another, Greptile's cross-file context is a meaningful advantage. The trade-off is more false positives (11 vs. 2 per run) and Greptile's newer per-review billing model.
+### When a cheaper seat or an existing subscription helps
 
-### Which CodeRabbit alternative works with Bitbucket?
+For a team staying on GitHub, Codacy Team is worth considering at $180 a month equivalent. [Codacy’s AI Reviewer](https://www.codacy.com/ai-reviewer) can give a positive verdict while a quality gate still fails. Keep that gate required. On Bitbucket, AI comments on scanner findings don't replace the full GitHub reviewer.
 
-Qodo Merge, Codacy, SonarQube, and CodeAnt AI all support Bitbucket. GitHub Copilot Code Review and Cursor BugBot do not—they are limited to GitHub (BugBot adds GitLab). If your team uses Bitbucket or Azure DevOps, Qodo Merge is the strongest alternative in terms of review accuracy and feature set.
+For Qodo, check [repository access and webhook delivery](https://docs.qodo.ai/code-review/troubleshooting/review-comments-not-appearing) if the second push gets no comments, then check the [workspace budget](https://docs.qodo.ai/pricing-and-usage). Its [provider comparison](https://docs.qodo.ai/install-qodo/git-provider-feature-support) lists Bitbucket but reserves automated CI failure feedback for GitHub. If you rely on that feedback to explain the failing retry test, plan to read the CI log directly.
 
-### Can I self-host a CodeRabbit alternative for free?
+Bugbot’s [usage billing change](https://docs.grok.com/build/agents-window/help/account-and-billing/bugbot-usage-based-billing) applies to existing Teams and Individual customers at their next renewal after June 8, 2026. The two prices above illustrate vendor averages, not a range of guaranteed charges. They exclude learning passes. [Bugbot supports Bitbucket](https://cursor.com/docs/bugbot), but confirm the target installation and how it handles unresolved findings. A required check can still report neutral. If a large PR gets skipped, split it or send it to a human.
 
-Yes. PR-Agent, the open-source project that powers Qodo Merge, has 8,500+ GitHub stars and can be self-hosted for free with full features. SonarQube Community Edition is also free for self-hosted deployments. Both require infrastructure management but have no per-seat or per-review costs, making them the best options for open-source projects or budget-constrained engineering teams.
+For GitHub Copilot, check how much of the $1.50 average Balanced run your credits cover. [Private PR reviews began consuming Actions minutes on June 1, 2026](https://github.blog/changelog/2026-04-27-github-copilot-code-review-will-start-consuming-github-actions-minutes-on-june-1-2026/). If hosted runners are disabled and no suitable alternative is available, [Copilot can fall back to a limited review](https://docs.github.com/en/copilot/concepts/agent-capabilities/agent-powered-workflows-and-operations/code-review). Ask a human to inspect the unchanged helper. The GitHub documentation doesn't establish a Bitbucket Cloud replacement.
+
+### When the test matters more than a comment
+
+SonarQube Server supports [PR analysis starting with Developer Edition](https://docs.sonarsource.com/sonarqube-server/discovering/sonarqube-server-editions) and integrates with Bitbucket Cloud. Budget for hosting and maintenance alongside the license. Its [new-code analysis](https://docs.sonarsource.com/sonarqube-server/discovering/code-analysis/pull-request-analysis) won't report an issue raised on an unchanged old line. If analysis times out, rerun it before accepting the gate. Even a passing gate leaves the retry timing to your behavior test.
+
+## Before you switch
+
+Take last month’s review history and count how often a fresh review crossed a file block. Then repeat the retry change on a private pilot repository at the destination. Keep the test and written review instructions in Git. Recreate the provider’s merge rules and verify that a failed test still blocks the second commit with the bot turned off.
+
+The [audit of published code-review benchmarks](/posts/ai-code-review-tools-2026/) explains why a vendor catch rate can't predict who will spot this helper. To compare detection before paying for a migration, use the [seeded-defect audit for your own repository](/posts/ai-review-seeded-defect-audit-2026/) and count false alarms alongside useful findings.
