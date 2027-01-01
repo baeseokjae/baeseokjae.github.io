@@ -16,6 +16,10 @@ hideMeta: true
 
 RockB ("we," "us," or "our") operates the website [baeseokjae.github.io](https://baeseokjae.github.io) (the "Site"). This page informs you of our policies regarding the collection, use, and disclosure of personal information when you use our Site.
 
+## Contact and product inquiries
+
+We use the information you email to respond to your request and manage any agreed project. Our custom contact events count the action and inquiry category. They exclude your email address and message. Opening your email app does not send us a message.
+
 ## Information We Collect
 
 ### Log Data

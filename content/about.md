@@ -33,7 +33,7 @@ Some articles are prepared with AI assistance. AI-generated drafts and summaries
 
 Substantive revisions identify the sources checked and distinguish measured results from proposed experiments. Published calculators expose their assumptions. Test records identify what ran and what was outside the test's scope. A vendor-reported result is not presented as an independent RockB benchmark.
 
-The original publication date is retained when an article is revised. A revision note explains material corrections, and the updated date records the new review. If you find an error, please send the article URL, the disputed statement, and a source or reproducible example to **baeseokjae@gmail.com**.
+The original publication date is retained when an article is revised. A revision note explains material corrections, and the updated date records the new review. If you find an error, please send the article URL, the disputed statement, and a source or reproducible example to [RockB via Contact](/contact/).
 
 Start with the [practical guides directory](/guides/) for recently reviewed tutorials, evaluation worksheets, and cost calculations.
 
@@ -46,4 +46,4 @@ RockB is run by **Seokjae Bae**, a technology enthusiast and writer with a passi
 
 ## Contact
 
-Have a question, suggestion, or collaboration idea? Reach out at **baeseokjae@gmail.com**.
+Have a question, suggestion, or collaboration idea? Reach out at [RockB via Contact](/contact/).

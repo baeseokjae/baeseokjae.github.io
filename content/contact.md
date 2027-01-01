@@ -12,21 +12,22 @@ disableShare: true
 hideMeta: true
 ---
 
-## General inquiries
+## Business
 
-Questions about existing articles, factual corrections, and suggestions for future coverage are welcome. Suggestions do not guarantee coverage.
+For a [sponsored project](/work-with-us/), include your product URL, target reader, proposed scope, budget, timeline and any usage rights you need. Tell us if you represent an agency.
 
-## Business inquiries
+[Discuss a project](mailto:bsjp9400@gmail.com?subject=RockB%20project)
 
-Requests from vendors to add product mentions or links to existing articles are handled as paid collaborations. I also consider sponsored standalone technical reviews and other collaboration formats.
+## Suggestions
 
-If you're interested in working together, please share a brief overview of your product and the type of collaboration you have in mind. All content remains subject to editorial judgment.
+Share the task your tool solves, its limits and how we can evaluate it. Please send public documentation first. Do not send credentials.
 
-## Get in Touch
+[Suggest a tool](mailto:bsjp9400@gmail.com?subject=RockB%20suggestion)
 
-**Email:** bsjp9400@gmail.com
+## Corrections
 
-## Connect
+Send the article URL, the sentence to check and a dated primary source. Factual corrections are free.
 
-- [GitHub](https://github.com/baeseokjae)
-- [X (Twitter)](https://x.com/seok_____j)
+[Report a correction](mailto:bsjp9400@gmail.com?subject=RockB%20correction)
+
+You can also write directly to **bsjp9400@gmail.com**.

@@ -12,7 +12,7 @@ disableShare: true
 hideMeta: true
 ---
 
-**Last updated:** April 9, 2026
+**Last updated:** January 1, 2027
 
 ## General Information
 
@@ -21,6 +21,10 @@ The information provided on RockB ([baeseokjae.github.io](https://baeseokjae.git
 ## AI Tool Reviews
 
 Our reviews and comparisons are based on our own research, testing, and publicly available data at the time of writing. AI tools evolve rapidly — features, pricing, and capabilities may change after publication. We recommend verifying details directly with the tool provider before making purchasing decisions.
+
+## Sponsored work
+
+See [how we evaluate tools](/how-we-test/) and [our terms for new collaborations](/work-with-us/).
 
 ## Affiliate Disclosure
 
@@ -36,4 +40,4 @@ In no event shall RockB be liable for any loss or damage, including but not limi
 
 ## Contact
 
-If you have any concerns about the content on this Site, please contact us at **baeseokjae@gmail.com**.
+If you have any concerns about the content on this Site, please contact us at [RockB via Contact](/contact/).
