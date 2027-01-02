@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>HTTP on RockB</title><link>https://baeseokjae.github.io/tags/http/</link><description>Recent content in HTTP on RockB</description><image><title>RockB</title><url>https://baeseokjae.github.io/images/og-default.png</url><link>https://baeseokjae.github.io/images/og-default.png</link></image><generator>Hugo</generator><language>en-us</language><lastBuildDate>Fri, 01 Jan 2027 06:24:28 +0000</lastBuildDate><atom:link href="https://baeseokjae.github.io/tags/http/index.xml" rel="self" type="application/rss+xml"/><item><title>Ollama chat returns 413 with two images: Will they fit together?</title><link>https://baeseokjae.github.io/posts/ollama-image-json-body-limit/</link><pubDate>Fri, 01 Jan 2027 06:24:28 +0000</pubDate><guid>https://baeseokjae.github.io/posts/ollama-image-json-body-limit/</guid><description>Measure the JSON body before resizing either image. A Python calculator shows when to split independent requests and how much space a comparison needs.</description><content:encoded><![CDATA[<p>If one image goes through and two return HTTP 413, <strong>compare the entire JSON body with the gateway’s byte limit</strong>. Split the request if you need a separate caption for each image. If you need to know what changed between two screenshots, keep both in the same request.</p>
+<p>In a loopback test, two 98-byte inputs looked small enough for a 300-byte limit. One took 230 bytes as chat JSON and reached the upstream server. Together they took 365 bytes. The test gateway returned 413 without forwarding the pair. I used synthetic bytes and a stub server, so 300 bytes is a setting I chose, not an Ollama default.</p>
+<h2 id="how-much-smaller-does-the-second-image-need-to-be">How much smaller does the second image need to be?</h2>
+<p>Keep the first input at 98 bytes. With the same prompt and a 300-byte cap, the calculator gives the second input <strong>48 bytes at most</strong>. The pair was 65 bytes over budget, but the second file only needs to shrink by 50 bytes because its base64 string shrinks too.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Inputs in bytes</th>
+					<th style="text-align: right">JSON bytes</th>
+					<th>Decision at 300 bytes</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>98 alone</td>
+					<td style="text-align: right">230</td>
+					<td>Send each independent caption separately.</td>
+			</tr>
+			<tr>
+					<td>98 + 98</td>
+					<td style="text-align: right">365</td>
+					<td>Reduce the pair for a joint comparison.</td>
+			</tr>
+			<tr>
+					<td>98 + 49</td>
+					<td style="text-align: right">301</td>
+					<td>Still one byte over.</td>
+			</tr>
+			<tr>
+					<td>98 + 48</td>
+					<td style="text-align: right">297</td>
+					<td>Both fit with three bytes left.</td>
+			</tr>
+	</tbody>
+</table>
+<p>The last two rows are calculations. The first two went through the test gateway. For real screenshots, crop irrelevant margins or re-encode a copy, then check that you can still read the detail you want to compare. If you can’t, ask the operator to review the route’s limit.</p>
+<p>Save <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/ollama-image-json-body-limit/budget.py">the offline Python calculator</a> as <code>budget.py</code>. Run this example with Python 3.12, then substitute your own model name, prompt and cap in bytes. Replace both size arguments with <code>--image before.png --image after.png</code> to use local file sizes. The calculator reads file metadata and sends nothing.</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-sh" data-lang="sh"><span style="display:flex;"><span>python3 budget.py --model gemma4 --prompt <span style="color:#e6db74">&#39;Read 猫.&#39;</span> <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span>  --cap-bytes <span style="color:#ae81ff">300</span> --raw-bytes <span style="color:#ae81ff">98</span> --raw-bytes <span style="color:#ae81ff">98</span>
+</span></span></code></pre></div><p>Expect <code>predicted_body_bytes</code> of 365 and <code>headroom_bytes</code> of −65. The model name is just a string in this calculation. The short prompt keeps the measurement repeatable. Changing it to a comparison question changes the budget.</p>
+<h2 id="count-each-image-separately">Count each image separately</h2>
+<p>Check the <a href="/posts/ollama-api-local-llm-integration-developer-guide-2026/">Ollama integration guide’s native and OpenAI-compatible routes</a> before using the calculator. It models one user message in <a href="https://docs.ollama.com/api/chat.md">native <code>/api/chat</code></a> with <code>stream</code> set to <code>false</code>. <a href="https://docs.ollama.com/capabilities/vision.md">Ollama’s REST vision example</a> puts base64 strings in the message’s <code>images</code> array.</p>
+<p>First serialize the request with <code>&quot;images&quot;:[&quot;&quot;,&quot;&quot;]</code>. Those empty strings keep the quotes and comma in the count. For <code>Read 猫.</code> the resulting JSON takes 101 bytes. Each 98-byte input adds 132 bytes under <a href="https://www.rfc-editor.org/rfc/rfc4648.html#section-4">the base64 padding rules</a>, giving <code>101 + 132 + 132 = 365</code>.</p>
+<p>For each file of <code>n</code> bytes, add <code>4 * ((n + 2) // 3)</code> bytes. Rounding once for the combined file sizes can undercount. Two 97-byte inputs need 264 base64 bytes, while encoding 194 bytes as one string would take only 260.</p>
+<table>
+	<thead>
+			<tr>
+					<th style="text-align: right">Bytes per input</th>
+					<th style="text-align: right">Base64 per input</th>
+					<th style="text-align: right">One image, JSON</th>
+					<th style="text-align: right">Two images, JSON</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td style="text-align: right">96</td>
+					<td style="text-align: right">128</td>
+					<td style="text-align: right">226</td>
+					<td style="text-align: right">357</td>
+			</tr>
+			<tr>
+					<td style="text-align: right">97</td>
+					<td style="text-align: right">132</td>
+					<td style="text-align: right">230</td>
+					<td style="text-align: right">365</td>
+			</tr>
+			<tr>
+					<td style="text-align: right">98</td>
+					<td style="text-align: right">132</td>
+					<td style="text-align: right">230</td>
+					<td style="text-align: right">365</td>
+			</tr>
+	</tbody>
+</table>
+<p>Trimming both inputs from 98 to 97 saves nothing on the wire. Trimming both to 96 saves eight bytes. The prompt matters too: switching from <code>Read 猫.</code> to <code>Read A.</code> cuts two bytes from every JSON total in the table, even though both prompts have seven characters.</p>
+<p>The calculator uses compact UTF-8 JSON without ASCII escaping or compression. If your client includes earlier messages, options or different spacing, count the final body it sends. In Python, use <code>len(body)</code> on the encoded bytes, not the character count of the JSON string. Log the length rather than the image data.</p>
+<h2 id="did-the-gateway-forward-the-pair">Did the gateway forward the pair?</h2>
+<p><a href="https://www.rfc-editor.org/rfc/rfc9110.html#name-413-content-too-large">HTTP 413</a> means the responding server considers the request content too large. The status alone won’t tell you which server refused it. To isolate that decision, I sent the same 365-byte body through a loopback gateway to a second listener and changed only the gateway limit.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Limit in bytes</th>
+					<th style="text-align: right">Gateway read</th>
+					<th style="text-align: right">HTTP status</th>
+					<th>Upstream received</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>364</td>
+					<td style="text-align: right">365</td>
+					<td style="text-align: right">413</td>
+					<td>No request</td>
+			</tr>
+			<tr>
+					<td>365</td>
+					<td style="text-align: right">365</td>
+					<td style="text-align: right">204</td>
+					<td>365 bytes</td>
+			</tr>
+			<tr>
+					<td>366</td>
+					<td style="text-align: right">365</td>
+					<td style="text-align: right">204</td>
+					<td>365 bytes</td>
+			</tr>
+			<tr>
+					<td>No limit</td>
+					<td style="text-align: right">365</td>
+					<td style="text-align: right">204</td>
+					<td>365 bytes</td>
+			</tr>
+	</tbody>
+</table>
+<p>The gateway read the full body even when it rejected the request. At exactly the limit it forwarded the bytes unchanged. The stub’s 204 confirms receipt only. Neither listener decoded an image or ran a model.</p>
+<p>To repeat the test, save <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/ollama-image-json-body-limit/measure.py">the loopback script</a> beside <code>budget.py</code> and run <code>python3 measure.py &gt; local.csv</code>. Compare it with <a href="https://raw.githubusercontent.com/baeseokjae/baeseokjae.github.io/main/research/evidence/ollama-image-json-body-limit/requests.csv">all 72 recorded requests</a>. The script uses two temporary ports on <code>127.0.0.1</code> and stops if the predicted and received lengths disagree, the wrong status comes back or the upstream gets unexpected bytes.</p>
+<p>If your measured body already fits, match the failing request’s ID across gateway and upstream logs. Check which route handled it and which hop recorded a local rejection. If the upstream received the request and returned 413, check its limit before shrinking the images again. Changing the model’s context window won’t help a request the gateway never forwards.</p>
+]]></content:encoded></item></channel></rss>
